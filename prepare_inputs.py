@@ -1,16 +1,18 @@
 # /// script
 # requires-python = ">=3.9"
-# dependencies = ["openpyxl>=3.1,<4"]
+# dependencies = []
 # ///
-"""Convert input_assumptions.xlsx into model-ready, timestamped run inputs.
+"""Convert input_assumptions.csv into model-ready, timestamped run inputs.
 
-Run with `uv run prepare_inputs.py`. Generated Julia files define `data` and
+Run with `uv run prepare_inputs.py` (or plain `python3 prepare_inputs.py`; only
+the standard library is needed). Generated Julia files define `data` and
 can be loaded from model.ipynb with `include("inputs/<run>/model_inputs.jl")`.
 """
 
 from __future__ import annotations
 
 import copy
+import csv
 import json
 import math
 import re
@@ -20,11 +22,8 @@ from pathlib import Path
 from statistics import NormalDist
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from openpyxl import load_workbook
-
-
 ROOT = Path(__file__).resolve().parent
-WORKBOOK_PATH = ROOT / "input_assumptions.xlsx"
+WORKBOOK_PATH = ROOT / "input_assumptions.csv"
 INPUTS_DIR = ROOT / "inputs"
 
 # Workbook assumptions do not specify an asset life. This explicit, editable
@@ -39,7 +38,7 @@ SENSITIVITY_SWITCHES = {
     "power_capex_diesel": False,
     "power_capex_solar": False,
     "energy_capex_diesel": False,
-    "energy_capex_iron_air": False,
+    "power_capex_iron_air": False,
     "fixed_om_solar": False,
     "vpp_yearly_fee": False,
     "vpp_call_price": False,
@@ -78,7 +77,9 @@ SENSITIVITY_ROWS = {
     "power_capex_diesel": ("Build cost", "C^P", RESOURCE_NAMES[0], "Power build cost"),
     "power_capex_solar": ("Build cost", "C^P", RESOURCE_NAMES[3], "Power build cost"),
     "energy_capex_diesel": ("Build cost", "C^E", RESOURCE_NAMES[0], "Energy build cost"),
-    "energy_capex_iron_air": ("Build cost", "C^E", RESOURCE_NAMES[2], "Energy build cost"),
+    # Iron-air is priced per kW of a 100 h unit (energy cost is 0), so its
+    # cost sensitivity sweeps the power cost.
+    "power_capex_iron_air": ("Build cost", "C^P", RESOURCE_NAMES[2], "Power build cost"),
     "fixed_om_solar": ("Fixed cost", None, RESOURCE_NAMES[3], "Fixed O&M"),
     "vpp_yearly_fee": ("Fixed cost", None, RESOURCE_NAMES[4], "VPP yearly fee"),
     "vpp_call_price": ("Running cost", "pi_MC", RESOURCE_NAMES[4], "VPP call price"),
@@ -103,26 +104,28 @@ SENSITIVITY_CURVES = {key: "linear" for key in SENSITIVITY_ROWS}
 
 def _records(workbook_path: Path) -> List[Dict[str, Any]]:
     if not workbook_path.is_file():
-        raise FileNotFoundError("Assumptions workbook not found: {}".format(workbook_path))
-    workbook = load_workbook(workbook_path, data_only=True, read_only=True)
-    if "Inputs" not in workbook.sheetnames:
-        raise ValueError("Workbook must contain an 'Inputs' sheet")
-
-    worksheet = workbook["Inputs"]
-    rows = worksheet.iter_rows(values_only=True)
-    headers = next(rows, None)
-    if not headers:
-        raise ValueError("The 'Inputs' sheet is empty")
+        raise FileNotFoundError("Assumptions file not found: {}".format(workbook_path))
+    # utf-8-sig drops the byte-order mark Excel writes at the start of a CSV.
+    with workbook_path.open("r", encoding="utf-8-sig", newline="") as source:
+        # Empty CSV cells become None, matching how blank Excel cells were read.
+        rows = [
+            [cell.strip() if cell.strip() else None for cell in row]
+            for row in csv.reader(source)
+        ]
+    if not rows or not rows[0]:
+        raise ValueError("The assumptions file is empty")
+    headers = rows[0]
     header_index = {str(value).strip(): i for i, value in enumerate(headers) if value}
     required_headers = ("Category", "Symbol", "Input", "Resource", "Value (base)", "Range")
     missing = [header for header in required_headers if header not in header_index]
     if missing:
-        raise ValueError("Missing workbook columns: {}".format(", ".join(missing)))
+        raise ValueError("Missing assumptions columns: {}".format(", ".join(missing)))
 
     records = []
-    for row_number, row in enumerate(rows, start=2):
+    for row_number, row in enumerate(rows[1:], start=2):
         if not row or not any(value is not None for value in row):
             continue
+        row = row + [None] * (len(headers) - len(row))
         record = {header: row[index] for header, index in header_index.items()}
         record["_row_number"] = row_number
         records.append(record)
@@ -390,8 +393,18 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             _base_value(records, "Site limits", "P^max", RESOURCE_NAMES[4]),
         ],
         "e_max_mwh": [
-            _base_value(records, "Site limits", "E^max", "Diesel, Li-ion, iron-air")
-            for _ in RESOURCE_NAMES[:3]
+            _base_value(records, "Site limits", "E^max", "Diesel, Li-ion"),
+            _base_value(records, "Site limits", "E^max", "Diesel, Li-ion"),
+            _base_value(records, "Site limits", "E^max", RESOURCE_NAMES[2]),
+        ],
+        # Hours of storage tied to power (E = duration x P); 0 means MWh is
+        # sized freely. Only iron-air has a fixed duration.
+        "fixed_duration_h": [
+            0.0,
+            0.0,
+            _base_value(records, "Technical", "E/P", RESOURCE_NAMES[2]),
+            0.0,
+            0.0,
         ],
     }
 
@@ -467,6 +480,7 @@ def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
         "e_max": energy_max,
         "e_cap_cost": energy_cap_cost,
         "eta": eta,
+        "fixed_duration": settings["fixed_duration_h"],
         "marginal_cost": settings["marginal_cost_usd_per_mwh"],
         "emissions_rate": settings["emissions_tonnes_per_mwh"],
         "resource_type": list(RESOURCE_TYPES),
@@ -495,6 +509,7 @@ def _validate_model_data(
         "e_max",
         "e_cap_cost",
         "eta",
+        "fixed_duration",
         "marginal_cost",
         "emissions_rate",
         "resource_type",
@@ -519,6 +534,7 @@ def _validate_model_data(
         "e_max",
         "e_cap_cost",
         "eta",
+        "fixed_duration",
         "marginal_cost",
         "emissions_rate",
         "resource_type",
@@ -588,6 +604,7 @@ def _julia_data(data: Dict[str, Any]) -> str:
         "    e_max = {},".format(_julia_vector(data["e_max"])),
         "    e_cap_cost = {},".format(_julia_vector(data["e_cap_cost"])),
         "    eta = {},".format(_julia_vector(data["eta"])),
+        "    fixed_duration = {},".format(_julia_vector(data["fixed_duration"])),
         "    marginal_cost = {},".format(_julia_vector(data["marginal_cost"])),
         "    emissions_rate = {},".format(_julia_vector(data["emissions_rate"])),
         "    resource_type = {},".format(_julia_vector(data["resource_type"], "String")),
@@ -638,8 +655,8 @@ def _build_sensitivity_cases(
                 settings["power_capex_usd_per_kw"][RESOURCE_NAMES[3]] = value
             elif key == "energy_capex_diesel":
                 settings["energy_capex_usd_per_kwh"][RESOURCE_NAMES[0]] = value
-            elif key == "energy_capex_iron_air":
-                settings["energy_capex_usd_per_kwh"][RESOURCE_NAMES[2]] = value
+            elif key == "power_capex_iron_air":
+                settings["power_capex_usd_per_kw"][RESOURCE_NAMES[2]] = value
             elif key == "fixed_om_solar":
                 settings["fixed_om_usd_per_kw_year"][RESOURCE_NAMES[3]] = value
             elif key == "vpp_yearly_fee":
@@ -736,7 +753,7 @@ def prepare_inputs() -> Path:
         "run_id": run_id,
         "generated_at": datetime.now().astimezone().isoformat(),
         "source_workbook": WORKBOOK_PATH.name,
-        "source_workbook_copy": "input_assumptions.xlsx",
+        "source_workbook_copy": WORKBOOK_PATH.name,
         "asset_lifetime_years": ASSET_LIFETIME_YEARS,
         "capital_recovery_factor": _capital_recovery_factor(settings["cost_of_capital"]),
         "cost_of_capital_as_read": settings["cost_of_capital"],
@@ -758,7 +775,7 @@ def prepare_inputs() -> Path:
     (run_folder / "manifest.json").write_text(
         json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
-    shutil.copy2(WORKBOOK_PATH, run_folder / "input_assumptions.xlsx")
+    shutil.copy2(WORKBOOK_PATH, run_folder / WORKBOOK_PATH.name)
     return run_folder
 
 
