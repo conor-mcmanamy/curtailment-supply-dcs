@@ -1,0 +1,6 @@
+name = "unserved_penalty"
+description = "Cost of unserved energy from the Brattle system VOLL (35k) to the FTI high value (540k) and beyond, e.g. strict SLAs."
+
+[[sweep]]
+param = "unserved_penalty"
+values = [35000, 70000, 140000, 270000, 540000]

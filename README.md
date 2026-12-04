@@ -1,28 +1,115 @@
 # curtailment-supply-dcs
 
-## Preparing model inputs
+Cost-optimal backup supply for a data center facing grid curtailment: a
+two-stage stochastic LP (`model_formulation.tex`) that sizes diesel, Li-ion,
+iron-air, solar, and VPP capacity against 84 curtailment scenarios.
 
-Run the standalone converter from the repository root:
+## Layout
+
+| Path | What it is |
+|---|---|
+| `input_assumptions.csv` | All base-case assumptions, ranges, and sources |
+| `prepare_inputs.py` | Turns the assumptions (plus an optional sweep spec) into model inputs |
+| `experiments/*.toml` | Sweep specs, one per sensitivity study |
+| `src/CurtailmentModel.jl` | The model: validation, formulation, solve, checks, outputs |
+| `scripts/run_batch.jl` | Solves every case in a batch |
+| `diagnostics.py` | Figures for a solved batch |
+| `model.ipynb` | Interactive front end (single solves, inspection) |
+| `test/runtests.jl` | Smoke tests |
+| `runs/` | Generated batches (gitignored) |
+
+## Setup
 
 ```sh
-uv run prepare_inputs.py
+julia --project -e 'using Pkg; Pkg.instantiate()'   # JuMP, Gurobi, JSON3, CSV, DataFrames
 ```
 
-`uv` resolves the script's inline `openpyxl` dependency automatically. Each run
-creates `inputs/<YYYYMMDD_HHMMSS>/` with `model_inputs.json`,
-`model_inputs.jl`, a manifest, and a copy of the assumptions workbook. In
-`model.ipynb`, load the generated Julia `data` tuple with the include path
-printed by the script, replacing `<run_id>` with the generated folder name:
+Python scripts run with `uv run`, which installs their inline dependencies.
+Gurobi needs a valid license.
 
-```julia
-include("inputs/<run_id>/model_inputs.jl")
+## Running a batch
+
+```sh
+uv run prepare_inputs.py --spec experiments/carbon_sweep.toml   # 1. inputs  -> runs/<batch>/
+julia --project scripts/run_batch.jl runs/<batch>                # 2. solve    -> results per case
+uv run diagnostics.py runs/<batch>                               # 3. figures  -> figures/
 ```
 
-The script also exposes `load_run_inputs(run_id, case=None)` for reading the
-JSON data in Python; pass a sensitivity case name from the run's manifest to
-load that case. To prepare sensitivity files, set the relevant entries in
-`SENSITIVITY_SWITCHES` to `True`; `SENSITIVITY_CURVES` selects a `linear` or
-`normal` sweep separately for each parameter (all default to `linear`). Solar
-availability holds its 8 p.m. value for all later hours. The default 20-year
-asset life is explicitly editable as `ASSET_LIFETIME_YEARS` because the
-workbook does not specify a lifetime.
+Without `--spec`, `prepare_inputs.py` writes a batch with only the base case.
+`run_batch.jl` skips cases that already have results; pass `--force` to
+re-solve. `diagnostics.py --cases none` draws only the batch figures (faster);
+`--cases base,<name>` limits the per-case figures.
+
+### Batch folder
+
+```
+runs/<YYYYMMDD_HHMMSS>_<name>/
+  batch.json              spec, git commit, assumptions hash, base values, case list
+  scenarios.csv           the scenario set (start, end, duration, depth, weight)
+  input_assumptions.csv   copy of the assumptions used
+  summary.csv             one row per case: swept values, costs, builds, clean shares
+  bisect.json             threshold search result, if the spec has [bisect]
+  run.log
+  figures/                scenario_set, carbon_clean_*_share, sensitivity_power_mw / _energy_mwh
+  cases/<case>/
+    inputs.json case.json   model data and the overrides that define the case
+    summary.json            scalar results
+    capacity.csv            MW, MWh, cost, delivery, emissions by resource
+    dispatch.csv            per scenario-hour: load, shift, dispatch by resource, unserved, duals
+    scenario_results.csv    per scenario: event cost, unserved, shift, emissions, energy by resource
+    soc.csv                 fuel / state of charge
+    figures/                capacity, costs, event_cost_heatmap, dispatch_scenario_<n>
+```
+
+### Clean share
+
+- `clean_energy_share` (primary): expected MWh delivered by zero-emission
+  resources ÷ all backup MWh delivered.
+- `clean_capacity_share`: zero-emission nameplate MW ÷ all MW built.
+
+### Writing a spec
+
+```toml
+name = "my_study"
+description = "..."
+mode = "one_at_a_time"        # or "grid" for the Cartesian product of sweeps
+include_base = true           # also solve the base case
+[fixed]                       # optional overrides for every case
+unserved_penalty = 70000
+[[sweep]]
+param = "carbon_price"
+linspace = [0, 1900, 41]      # or values = [...], logspace = [lo, hi, n],
+                              # scale = [...] (x base value), csv_range = n
+[bisect]                      # optional: smallest field value with metric <= threshold
+field = "carbon_price"
+lo = 0
+hi = 1900
+metric = "emitting_power_mw"
+threshold = 1e-6
+tol = 1.0
+```
+
+Sweepable parameters are listed in `PARAMETERS` in `prepare_inputs.py`. These
+include the CSV build costs, `battery_cost_scale`, `diesel_running_cost_scale`,
+`p_max_diesel`, `e_max_diesel`, `carbon_price`, `unserved_penalty`,
+`events_per_year`, `sigma_max`, `shift_cost`, and the VPP and solar inputs.
+Overrides apply to the raw assumptions before costs are annualized.
+
+### Studies in `experiments/`
+
+| Spec | Sweep |
+|---|---|
+| `carbon_sweep` | Carbon price 0 to 1,900 $/t (10x the 190 $/t EPA social cost), with bisection for the fully clean price |
+| `battery_cost` | Li-ion build cost x 1.0, 0.85, 0.7, 0.55, 0.4 |
+| `fuel_shortage` | Diesel running cost x 1 to 5 |
+| `diesel_turbine_cap` | Diesel MW cap 0 to 20 |
+| `unserved_penalty` | 35k to 540k $/MWh |
+| `events_per_year` | 6 to 38 events per year |
+| `all_sensitivities` | All of the above (fewer carbon points) in one batch, for the small-multiples figure |
+
+## Notes
+
+- Capital cost is annualized with a 20-year life (`ASSET_LIFETIME_YEARS`) and
+  the CSV cost of capital.
+- Solar availability holds its 8 p.m. value for all later hours.
+- `runs/legacy_inputs/` holds inputs from the earlier ad hoc workflow.

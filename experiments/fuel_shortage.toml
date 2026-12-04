@@ -1,0 +1,6 @@
+name = "fuel_shortage"
+description = "Fuel shortage proxied by high diesel running cost (1x to 5x the 291 $/MWh base)."
+
+[[sweep]]
+param = "diesel_running_cost_scale"
+values = [1, 1.5, 2, 3, 4, 5]

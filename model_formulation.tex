@@ -21,6 +21,7 @@ This model captures a stochastic two-stage capacity expansion exercise to illust
 \begin{itemize}
     \item Generator build candidates: ${g \in G }$, with subsets such as $G^{BESS}$, $G^{DIES}$, $G^{VPP}$, and $G^{PV}$.
     \item Built generators: $G_{built} \subset G$.
+    \item Fixed-duration storage, whose energy is tied to power by a duration $H_g$: $G^{H} \subset G^{BESS}$ (iron-air, $H_g = 100$ h).
     \item Plausible curtailment scenarios that could occur during a planning horizon $H$, each with varying duration: ${\omega \in {\Omega}}$
     \begin{itemize}
         \item $\Omega = H^{0} \times \mathcal{L} \times \mathcal{K}$: each scenario combines a start hour, a duration and a depth, giving $3 \times 7 \times 4 = 84$ scenarios (see Section~3.1) % ADDED
@@ -55,6 +56,7 @@ Depth $\kappa_\omega$ & 0.25, 0.50, 0.75, 1.0 \\
 \begin{itemize}
     \item \textbf{Weights.} All 84 combinations of start hour, duration and depth are equally likely: $w_\omega = 1/|\Omega| = 1/84$.
     \item \textbf{Events per year.} $N = 19$ curtailment events per year (Aurora 2026, North Hub), with $N \in \{6, 38\}$ as sensitivities.
+    \item \textbf{Load shifting.} The data center can shift up to $\sigma^{max} = 0.1$ of its load out of an event, at a cost of $\pi^{S} = \$10$/MWh shifted (our assumption). The shifted energy in hour $t$ is $\sigma_{\omega,t} D_{\omega,t}$.
     \item \textbf{Depth.} Each scenario has one depth, constant over the event: $\kappa_{\omega,t} = \kappa_\omega$ for all $t$. 
 \end{itemize}
 
@@ -74,7 +76,7 @@ Depth $\kappa_\omega$ & 0.25, 0.50, 0.75, 1.0 \\
 \begin{split}
 \min_{P, E, \theta, b^{E}, \sigma, u} \quad
 & \sum_{g \in G} \left( C^{P}_{g} P_g + C^{E}_{g} E_g \right) \\
-& + N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t} + \pi^{UE} u_{\omega,t} \Big]
+& + N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t} + \pi^{S} \sigma_{\omega,t} D_{\omega,t} + \pi^{UE} u_{\omega,t} \Big]
 \end{split}
 \end{equation}
 
@@ -87,6 +89,7 @@ Depth $\kappa_\omega$ & 0.25, 0.50, 0.75, 1.0 \\
 & (\kappa_{\omega,t} - \sigma_{\omega,t}) D_{\omega,t} = \sum_{g \in G} \theta_{g,\omega,t} + u_{\omega,t} && \forall \omega, t \\
 & 0 \le P_g \le P^{max}_g && \forall g \in G \\
 & 0 \le E_g \le E^{max}_g && \forall g \in G^{E} \\
+& E_g = H_g P_g && \forall g \in G^{H} \\
 & 0 \le \theta_{g,\omega,t} \le \alpha_{g,\omega,t} P_g && \forall g \in G, \omega, t \\
 & b^{E}_{g,\omega,1} = E_g && \forall g \in G^{E}, \omega \\
 & b^{E}_{g,\omega,t+1} = b^{E}_{g,\omega,t} - \theta_{g,\omega,t} / \eta_g && \forall g \in G^{E}, \omega, t \\
@@ -99,11 +102,12 @@ Depth $\kappa_\omega$ & 0.25, 0.50, 0.75, 1.0 \\
     \item Power balance: in every hour of an event, backup output plus unserved load covers the curtailed load that is not shifted.
     \item Power build limit: the MW built or contracted stays within what can be sited or procured.
     \item Energy build limit: the fuel tank or storage size (MWh) stays within what can be built.
+    \item Fixed duration: for storage sold as a fixed-duration unit ($G^{H}$, iron-air with $H_g = 100$ h), energy is tied to power.
     \item Availability: output cannot exceed the available share of capacity (solar decline, VPP participation, outages).
     \item Starting level: fuel and storage start every event full.
     \item Energy tracking: fuel or charge drops each hour by the output divided by its efficiency.
     \item Energy bounds: fuel or charge stays between empty and the size built.
-    \item Load shift limit: the data center can shift at most a set share of its load.
+    \item Load shift limit: the data center can shift at most a set share of its load; each shifted MWh costs $\pi^{S}$ in the objective.
     \item Unserved load cannot be negative.
 \end{enumerate}
 
@@ -134,10 +138,11 @@ The model makes the following assumptions:
 {P, E, \theta, b^{E}, \sigma, u}
 {\sum_{g \in G} \left( C^{P}_{g} P_g + C^{E}_{g} E_g \right)}
 {}{}
-\breakObjective{+ N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t} + \pi^{UE} u_{\omega,t} \Big]}
+\breakObjective{+ N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t} + \pi^{S} \sigma_{\omega,t} D_{\omega,t} + \pi^{UE} u_{\omega,t} \Big]}
 \addConstraint{(\kappa_{\omega,t} - \sigma_{\omega,t}) D_{\omega,t}}{= \sum_{g \in G} \theta_{g,\omega,t} + u_{\omega,t}}{\quad \forall \omega, t}
 \addConstraint{0 \le P_g}{\le P^{max}_g}{\quad \forall g \in G}
 \addConstraint{0 \le E_g}{\le E^{max}_g}{\quad \forall g \in G^{E}}
+\addConstraint{E_g}{= H_g P_g}{\quad \forall g \in G^{H}}
 \addConstraint{0 \le \theta_{g,\omega,t}}{\le \alpha_{g,\omega,t} P_g}{\quad \forall g \in G, \omega, t}
 \addConstraint{b^{E}_{g,\omega,1}}{= E_g}{\quad \forall g \in G^{E}, \omega}
 \addConstraint{b^{E}_{g,\omega,t+1}}{= b^{E}_{g,\omega,t} - \theta_{g,\omega,t} / \eta_g}{\quad \forall g \in G^{E}, \omega, t}

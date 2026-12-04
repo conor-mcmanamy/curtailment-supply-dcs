@@ -1,0 +1,6 @@
+name = "battery_cost"
+description = "Li-ion build cost (power and energy) scaled by simple learning-curve multipliers."
+
+[[sweep]]
+param = "battery_cost_scale"
+values = [1.0, 0.85, 0.7, 0.55, 0.4]

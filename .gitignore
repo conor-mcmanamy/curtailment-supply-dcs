@@ -1,7 +1,8 @@
 *EXAMPLE.ipynb
 ~*.xlsx
 
-/inputs/*
+# Model runs (inputs, results, figures) are generated; see README.
+/runs/
 
 
 

@@ -1,0 +1,27 @@
+name = "all_sensitivities"
+description = "Every one-at-a-time sensitivity in one batch, for the capacity small-multiples figure."
+include_base = true
+
+[[sweep]]
+param = "events_per_year"
+values = [6, 12, 19, 28, 38]
+
+[[sweep]]
+param = "battery_cost_scale"
+values = [1.0, 0.85, 0.7, 0.55, 0.4]
+
+[[sweep]]
+param = "diesel_running_cost_scale"
+values = [1, 1.5, 2, 3, 4, 5]
+
+[[sweep]]
+param = "p_max_diesel"
+values = [0, 2.5, 5, 7.5, 10, 12.5, 15, 20]
+
+[[sweep]]
+param = "unserved_penalty"
+values = [35000, 70000, 140000, 270000, 540000]
+
+[[sweep]]
+param = "carbon_price"
+values = [0, 190, 475, 950, 1900]

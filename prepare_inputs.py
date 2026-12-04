@@ -1,58 +1,79 @@
 # /// script
-# requires-python = ">=3.9"
+# requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Convert input_assumptions.csv into model-ready, timestamped run inputs.
+"""Convert input_assumptions.csv into model-ready inputs for a batch of cases.
 
-Run with `uv run prepare_inputs.py` (or plain `python3 prepare_inputs.py`; only
-the standard library is needed). Generated Julia files define `data` and
-can be loaded from model.ipynb with `include("inputs/<run>/model_inputs.jl")`.
+    uv run prepare_inputs.py                                   # base case only
+    uv run prepare_inputs.py --spec experiments/carbon_sweep.toml
+
+Each call creates ``runs/<YYYYMMDD_HHMMSS>_<name>/`` with:
+
+    batch.json                 spec, git commit, assumptions hash, case list
+    scenarios.csv              scenario set (shared by every case)
+    input_assumptions.csv      copy of the assumptions used
+    cases/<case>/inputs.json   model data for the Julia runner
+    cases/<case>/case.json     the overrides that define the case
+
+Solve the batch with ``julia --project scripts/run_batch.jl runs/<batch>``.
+
+A spec sweeps named parameters (see ``PARAMETERS``). Every override is applied
+to the raw assumptions before costs are annualized, so derived values (C^P,
+C^E) stay consistent. Spec format::
+
+    name = "carbon_sweep"
+    description = "..."
+    mode = "one_at_a_time"        # or "grid" (Cartesian product of sweeps)
+    include_base = true           # also solve the unmodified base case
+    [fixed]                       # optional overrides applied to every case
+    unserved_penalty = 70000
+    [[sweep]]
+    param = "carbon_price"
+    linspace = [0, 1900, 41]      # or values = [...], logspace = [lo, hi, n],
+                                  # scale = [...] (multiples of the base value),
+                                  # csv_range = n (n points across the CSV Range)
+    [bisect]                      # optional, run by the Julia runner
+    field = "carbon_price"        # a scalar model field (see BISECT_FIELDS)
+    lo = 0
+    hi = 1900
+    metric = "emitting_power_mw"  # summary metric to test
+    threshold = 1e-6              # find the smallest field value with metric <= threshold
+    tol = 1.0
 """
 
 from __future__ import annotations
 
+import argparse
 import copy
 import csv
+import hashlib
+import itertools
 import json
 import math
 import re
 import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    tomllib = None
+
 ROOT = Path(__file__).resolve().parent
-WORKBOOK_PATH = ROOT / "input_assumptions.csv"
-INPUTS_DIR = ROOT / "inputs"
+ASSUMPTIONS_PATH = ROOT / "input_assumptions.csv"
+RUNS_DIR = ROOT / "runs"
 
-# Workbook assumptions do not specify an asset life. This explicit, editable
-# default is used with the workbook's cost of capital to annualize capital cost.
+# The assumptions do not specify an asset life. This explicit, editable default
+# is used with the cost of capital to annualize capital cost.
 ASSET_LIFETIME_YEARS = 20
-
-# Override these booleans to create one-at-a-time sensitivity cases. All
-# sensitivities are off by default.
-SENSITIVITY_SWITCHES = {
-    "events_per_year": False,
-    "sigma_max": False,
-    "power_capex_diesel": False,
-    "power_capex_solar": False,
-    "energy_capex_diesel": False,
-    "power_capex_iron_air": False,
-    "fixed_om_solar": False,
-    "vpp_yearly_fee": False,
-    "vpp_call_price": False,
-    "carbon_price": False,
-    "unserved_penalty": False,
-    "vpp_availability": False,
-    "p_max_solar": False,
-    "p_max_vpp": False,
-}
-SENSITIVITY_POINTS = 5
 
 # When rows share a category, symbol, and resource, choose the row by its Input
 # text. The Brattle system-wide VOLL is the default rather than the much higher
-# FTI high-case value; change this mapping to select another workbook row.
+# FTI high-case value; sweep `unserved_penalty` to test higher values.
 DUPLICATE_ROW_CHOICES = {
     ("Reliability", "pi_UE", "All"): (
         "Penalty for unserved load (VOLL) - Brattle (system)"
@@ -69,45 +90,115 @@ RESOURCE_NAMES = (
 RESOURCE_TYPES = ("Diesel", "BESS", "LDES", "PV", "VPP")
 ENERGY_INDICES = (1, 2, 3)  # Julia's 1-based indices
 
-# Sensitivity definitions reference raw workbook assumptions, so derived
-# annualized costs are recalculated consistently for every case.
-SENSITIVITY_ROWS = {
-    "events_per_year": ("Curtailment", "N", "All", "Curtailment events per year"),
-    "sigma_max": ("Curtailment", "sigma_max", "All", "Max share of load that can be shifted"),
-    "power_capex_diesel": ("Build cost", "C^P", RESOURCE_NAMES[0], "Power build cost"),
-    "power_capex_solar": ("Build cost", "C^P", RESOURCE_NAMES[3], "Power build cost"),
-    "energy_capex_diesel": ("Build cost", "C^E", RESOURCE_NAMES[0], "Energy build cost"),
-    # Iron-air is priced per kW of a 100 h unit (energy cost is 0), so its
-    # cost sensitivity sweeps the power cost.
-    "power_capex_iron_air": ("Build cost", "C^P", RESOURCE_NAMES[2], "Power build cost"),
-    "fixed_om_solar": ("Fixed cost", None, RESOURCE_NAMES[3], "Fixed O&M"),
-    "vpp_yearly_fee": ("Fixed cost", None, RESOURCE_NAMES[4], "VPP yearly fee"),
-    "vpp_call_price": ("Running cost", "pi_MC", RESOURCE_NAMES[4], "VPP call price"),
-    "carbon_price": ("Carbon", "pi_c", "All", "Carbon price"),
+# Parameters a spec may override: name -> (path into the settings dict, CSV row
+# used by `csv_range` or None). CSV rows are (Category, Symbol, Resource, Input).
+PARAMETERS: Dict[str, Tuple[Tuple[Any, ...], Optional[Tuple[Any, ...]]]] = {
+    "events_per_year": (
+        ("events_per_year",),
+        ("Curtailment", "N", "All", "Curtailment events per year"),
+    ),
+    "sigma_max": (
+        ("sigma_max",),
+        ("Curtailment", "sigma_max", "All", "Max share of load that can be shifted"),
+    ),
+    "shift_cost": (
+        ("shift_cost_usd_per_mwh",),
+        ("Curtailment", "pi_S", "All", "Load shift cost"),
+    ),
+    "power_capex_diesel": (
+        ("power_capex_usd_per_kw", RESOURCE_NAMES[0]),
+        ("Build cost", "C^P", RESOURCE_NAMES[0], "Power build cost"),
+    ),
+    "power_capex_iron_air": (
+        ("power_capex_usd_per_kw", RESOURCE_NAMES[2]),
+        ("Build cost", "C^P", RESOURCE_NAMES[2], "Power build cost"),
+    ),
+    "power_capex_solar": (
+        ("power_capex_usd_per_kw", RESOURCE_NAMES[3]),
+        ("Build cost", "C^P", RESOURCE_NAMES[3], "Power build cost"),
+    ),
+    "energy_capex_diesel": (
+        ("energy_capex_usd_per_kwh", RESOURCE_NAMES[0]),
+        ("Build cost", "C^E", RESOURCE_NAMES[0], "Energy build cost"),
+    ),
+    "battery_cost_scale": (
+        ("battery_cost_scale",),
+        ("Build cost", None, RESOURCE_NAMES[1], "Battery cost learning multiplier"),
+    ),
+    "fixed_om_solar": (
+        ("fixed_om_usd_per_kw_year", RESOURCE_NAMES[3]),
+        ("Fixed cost", None, RESOURCE_NAMES[3], "Fixed O&M"),
+    ),
+    "vpp_yearly_fee": (
+        ("vpp_yearly_fee_usd_per_kw_year",),
+        ("Fixed cost", None, RESOURCE_NAMES[4], "VPP yearly fee"),
+    ),
+    "diesel_running_cost_scale": (
+        ("diesel_running_cost_scale",),
+        (
+            "Running cost",
+            None,
+            RESOURCE_NAMES[0],
+            "Diesel running cost multiplier (fuel shortage)",
+        ),
+    ),
+    "vpp_call_price": (
+        ("marginal_cost_usd_per_mwh", 4),
+        ("Running cost", "pi_MC", RESOURCE_NAMES[4], "VPP call price"),
+    ),
+    "carbon_price": (
+        ("carbon_price_usd_per_tonne",),
+        ("Carbon", "pi_c", "All", "Carbon price"),
+    ),
     "unserved_penalty": (
-        "Reliability",
-        "pi_UE",
-        "All",
-        DUPLICATE_ROW_CHOICES[("Reliability", "pi_UE", "All")],
+        ("unserved_penalty_usd_per_mwh",),
+        (
+            "Reliability",
+            "pi_UE",
+            "All",
+            DUPLICATE_ROW_CHOICES[("Reliability", "pi_UE", "All")],
+        ),
     ),
     "vpp_availability": (
-        "Technical",
-        "alpha",
-        RESOURCE_NAMES[4],
-        "Availability at start of event",
+        ("vpp_availability_at_event_start",),
+        ("Technical", "alpha", RESOURCE_NAMES[4], "Availability at start of event"),
     ),
-    "p_max_solar": ("Site limits", "P^max", RESOURCE_NAMES[3], "Max power that can be built"),
-    "p_max_vpp": ("Site limits", "P^max", RESOURCE_NAMES[4], "Max power that can be contracted"),
+    "p_max_diesel": (
+        ("p_max_mw", 0),
+        ("Site limits", "P^max", RESOURCE_NAMES[0], "Max power that can be built"),
+    ),
+    "p_max_solar": (
+        ("p_max_mw", 3),
+        ("Site limits", "P^max", RESOURCE_NAMES[3], "Max power that can be built"),
+    ),
+    "p_max_vpp": (
+        ("p_max_mw", 4),
+        ("Site limits", "P^max", RESOURCE_NAMES[4], "Max power that can be contracted"),
+    ),
+    "e_max_diesel": (("e_max_mwh", 0), None),
 }
-SENSITIVITY_CURVES = {key: "linear" for key in SENSITIVITY_ROWS}
+
+# Scalar model fields the Julia runner may bisect on directly.
+BISECT_FIELDS = (
+    "carbon_price",
+    "unserved_penalty",
+    "shift_cost",
+    "events_per_year",
+    "sigma_max",
+)
 
 
-def _records(workbook_path: Path) -> List[Dict[str, Any]]:
-    if not workbook_path.is_file():
-        raise FileNotFoundError("Assumptions file not found: {}".format(workbook_path))
+# --------------------------------------------------------------------------
+# Reading the assumptions CSV
+# --------------------------------------------------------------------------
+
+
+def _records(path: Path) -> List[Dict[str, Any]]:
+    if not path.is_file():
+        raise FileNotFoundError("Assumptions file not found: {}".format(path))
     # utf-8-sig drops the byte-order mark Excel writes at the start of a CSV.
-    with workbook_path.open("r", encoding="utf-8-sig", newline="") as source:
-        # Empty CSV cells become None, matching how blank Excel cells were read.
+    with path.open("r", encoding="utf-8-sig", newline="") as source:
+        # Empty CSV cells become None.
         rows = [
             [cell.strip() if cell.strip() else None for cell in row]
             for row in csv.reader(source)
@@ -158,10 +249,11 @@ def _find_record(
             "row {}: {}".format(row["_row_number"], row.get("Input")) for row in matches
         ]
         raise ValueError(
-            "Expected one workbook row for ({}, {}, {}), found {}{}".format(
+            "Expected one assumptions row for ({}, {}, {}, {}), found {}{}".format(
                 category,
                 symbol,
                 resource,
+                input_name,
                 len(matches),
                 ": " + "; ".join(descriptions) if descriptions else "",
             )
@@ -171,7 +263,7 @@ def _find_record(
 
 def _number(value: Any, label: str) -> float:
     if isinstance(value, bool) or value is None:
-        raise ValueError("{} must be a numeric workbook value, got {!r}".format(label, value))
+        raise ValueError("{} must be a numeric value, got {!r}".format(label, value))
     if isinstance(value, (int, float)):
         result = float(value)
     else:
@@ -216,25 +308,11 @@ def _range_bounds(value: Any, label: str) -> Optional[Tuple[float, float]]:
     return min(values), max(values)
 
 
-def _range_for_key(records: Sequence[Dict[str, Any]], key: str) -> Tuple[float, float]:
-    category, symbol, resource, input_name = SENSITIVITY_ROWS[key]
-    record = _find_record(records, category, symbol, resource, input_name)
-    bounds = _range_bounds(record.get("Range"), key)
-    if bounds is None:
-        raise ValueError("Sensitivity '{}' is enabled but its workbook Range is empty".format(key))
-    if bounds[0] == bounds[1]:
-        raise ValueError("Sensitivity '{}' requires a nonzero range".format(key))
-    return bounds
-
-
-def _sweep(low: float, high: float, curve: str) -> List[float]:
-    if SENSITIVITY_POINTS < 2:
-        raise ValueError("SENSITIVITY_POINTS must be at least 2")
+def _sweep(low: float, high: float, points: int, curve: str) -> List[float]:
+    if points < 2:
+        raise ValueError("A sweep needs at least 2 points")
     if curve == "linear":
-        return [
-            low + (high - low) * index / (SENSITIVITY_POINTS - 1)
-            for index in range(SENSITIVITY_POINTS)
-        ]
+        return [low + (high - low) * index / (points - 1) for index in range(points)]
     if curve == "normal":
         # Equally spaced quantiles of a normal curve truncated to [low, high].
         # This gives a monotone sweep with more points near the midpoint.
@@ -242,20 +320,16 @@ def _sweep(low: float, high: float, curve: str) -> List[float]:
         lower_cdf = normal.cdf(-2.0)
         upper_cdf = normal.cdf(2.0)
         values = []
-        for index in range(SENSITIVITY_POINTS):
+        for index in range(points):
             if index == 0:
                 values.append(low)
-            elif index == SENSITIVITY_POINTS - 1:
+            elif index == points - 1:
                 values.append(high)
             else:
-                quantile = lower_cdf + (upper_cdf - lower_cdf) * index / (
-                    SENSITIVITY_POINTS - 1
-                )
-                values.append(
-                    low + (high - low) * (normal.inv_cdf(quantile) + 2.0) / 4.0
-                )
+                quantile = lower_cdf + (upper_cdf - lower_cdf) * index / (points - 1)
+                values.append(low + (high - low) * (normal.inv_cdf(quantile) + 2.0) / 4.0)
         return values
-    raise ValueError("Sensitivity curve must be 'linear' or 'normal', got {!r}".format(curve))
+    raise ValueError("Sweep curve must be 'linear' or 'normal', got {!r}".format(curve))
 
 
 def _capital_recovery_factor(cost_of_capital: float) -> float:
@@ -271,18 +345,14 @@ def _capital_recovery_factor(cost_of_capital: float) -> float:
 
 
 def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    start_text = str(
-        _find_record(records, "Curtailment", "h0", "All").get("Value (base)")
-    )
+    start_text = str(_find_record(records, "Curtailment", "h0", "All").get("Value (base)"))
     starts = [int(value) for value in re.findall(r"\d+", start_text)]
     if "p.m." in start_text.lower():
         starts = [hour + 12 if 1 <= hour <= 11 else hour for hour in starts]
     duration_text = str(_find_record(records, "Curtailment", "L", "All").get("Value (base)"))
     duration_match = re.search(r"(\d+)\s+to\s+(\d+)", duration_text, flags=re.IGNORECASE)
     if duration_match:
-        durations = list(
-            range(int(duration_match.group(1)), int(duration_match.group(2)) + 1)
-        )
+        durations = list(range(int(duration_match.group(1)), int(duration_match.group(2)) + 1))
     else:
         durations = [int(value) for value in re.findall(r"\d+", duration_text)]
     depth_text = str(_find_record(records, "Curtailment", "kappa", "All").get("Value (base)"))
@@ -296,21 +366,16 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     expected_count = int(_base_value(records, "Curtailment", "Omega", "All"))
     if scenario_count != expected_count:
         raise ValueError(
-            "Workbook scenario dimensions produce {}, but Omega is {}".format(
+            "Scenario dimensions produce {}, but Omega is {}".format(
                 scenario_count, expected_count
             )
         )
 
     power_capex = {
-        RESOURCE_NAMES[0]: _base_value(records, "Build cost", "C^P", RESOURCE_NAMES[0]),
-        RESOURCE_NAMES[1]: _base_value(records, "Build cost", "C^P", RESOURCE_NAMES[1]),
-        RESOURCE_NAMES[2]: _base_value(records, "Build cost", "C^P", RESOURCE_NAMES[2]),
-        RESOURCE_NAMES[3]: _base_value(records, "Build cost", "C^P", RESOURCE_NAMES[3]),
-        RESOURCE_NAMES[4]: _base_value(records, "Build cost", "C^P", RESOURCE_NAMES[4]),
+        name: _base_value(records, "Build cost", "C^P", name) for name in RESOURCE_NAMES
     }
     energy_capex = {
-        name: _base_value(records, "Build cost", "C^E", name)
-        for name in RESOURCE_NAMES[:3]
+        name: _base_value(records, "Build cost", "C^E", name) for name in RESOURCE_NAMES[:3]
     }
     fixed_om = {
         name: _base_value(records, "Fixed cost", None, name, "Fixed O&M")
@@ -321,9 +386,7 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     energy_efficiency = [
         _base_value(records, "Technical", "eta", name) for name in RESOURCE_NAMES[:3]
     ]
-    availability_row = _find_record(
-        records, "Technical", "alpha", "Diesel, Li-ion, iron-air"
-    )
+    availability_row = _find_record(records, "Technical", "alpha", "Diesel, Li-ion, iron-air")
     solar_profile = {}
     for hour, input_name in (
         (16, "Solar output, 4 p.m."),
@@ -336,6 +399,7 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             records, "Technical", "alpha", RESOURCE_NAMES[3], input_name
         )
 
+    storage_p_max = _base_value(records, "Site limits", "P^max", "Li-ion, iron-air")
     return {
         "start_hours": starts,
         "durations": durations,
@@ -343,18 +407,26 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "expected_scenarios": expected_count,
         "events_per_year": _base_value(records, "Curtailment", "N", "All"),
         "demand_mw": _base_value(records, "Curtailment", "D", "All"),
-        "sigma_max": _base_value(
-            records, "Curtailment", "sigma_max", "All"
-        ),
+        "sigma_max": _base_value(records, "Curtailment", "sigma_max", "All"),
+        "shift_cost_usd_per_mwh": _base_value(records, "Curtailment", "pi_S", "All"),
         "cost_of_capital": _base_value(records, "Build cost", None, "All", "cost of capital"),
         "power_capex_usd_per_kw": power_capex,
         "energy_capex_usd_per_kwh": energy_capex,
+        "battery_cost_scale": _base_value(
+            records, "Build cost", None, RESOURCE_NAMES[1], "Battery cost learning multiplier"
+        ),
         "fixed_om_usd_per_kw_year": fixed_om,
         "vpp_yearly_fee_usd_per_kw_year": vpp_fee,
         "marginal_cost_usd_per_mwh": [
-            _base_value(records, "Running cost", "pi_MC", name)
-            for name in RESOURCE_NAMES
+            _base_value(records, "Running cost", "pi_MC", name) for name in RESOURCE_NAMES
         ],
+        "diesel_running_cost_scale": _base_value(
+            records,
+            "Running cost",
+            None,
+            RESOURCE_NAMES[0],
+            "Diesel running cost multiplier (fuel shortage)",
+        ),
         "carbon_price_usd_per_tonne": _base_value(records, "Carbon", "pi_c", "All"),
         "emissions_tonnes_per_mwh": [
             _base_value(records, "Carbon", "e", RESOURCE_NAMES[0]),
@@ -378,17 +450,13 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             records, "Technical", "alpha", RESOURCE_NAMES[4], "Availability at start of event"
         ),
         "vpp_hourly_decline": _base_value(
-            records,
-            "Technical",
-            "delta",
-            RESOURCE_NAMES[4],
-            "VPP hourly decline (linear)",
+            records, "Technical", "delta", RESOURCE_NAMES[4], "VPP hourly decline (linear)"
         ),
         "solar_profile": solar_profile,
         "p_max_mw": [
-            _base_value(records, "Site limits", "P^max", "Diesel, Li-ion, iron-air"),
-            _base_value(records, "Site limits", "P^max", "Diesel, Li-ion, iron-air"),
-            _base_value(records, "Site limits", "P^max", "Diesel, Li-ion, iron-air"),
+            _base_value(records, "Site limits", "P^max", RESOURCE_NAMES[0]),
+            storage_p_max,
+            storage_p_max,
             _base_value(records, "Site limits", "P^max", RESOURCE_NAMES[3]),
             _base_value(records, "Site limits", "P^max", RESOURCE_NAMES[4]),
         ],
@@ -409,6 +477,11 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------------------
+# Building model data
+# --------------------------------------------------------------------------
+
+
 def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
     starts = settings["start_hours"]
     durations = settings["durations"]
@@ -424,30 +497,38 @@ def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
     generator_count = len(RESOURCE_NAMES)
     capital_recovery = _capital_recovery_factor(settings["cost_of_capital"])
 
+    # The battery learning multiplier scales Li-ion build cost (power and
+    # energy parts) but not its fixed O&M.
+    power_capex = dict(settings["power_capex_usd_per_kw"])
+    energy_capex = dict(settings["energy_capex_usd_per_kwh"])
+    power_capex[RESOURCE_NAMES[1]] *= settings["battery_cost_scale"]
+    energy_capex[RESOURCE_NAMES[1]] *= settings["battery_cost_scale"]
+
     # The formulation charges annualized power investment plus power-based
     # fixed O&M against P, and annualized energy investment against E:
     #   C^P = 1,000 * (power_capex[$/kW] * CRF + fixed_O&M[$/kW-year])
     #   C^E = 1,000 * energy_capex[$/kWh] * CRF
-    # Fixed O&M is not added to C^E because the workbook reports it per kW-year,
-    # while E is measured in kWh; adding it there would mismatch units or count
-    # power-related O&M twice. VPP has no capex, so its annual fee is C^P.
+    # Fixed O&M is not added to C^E because it is reported per kW-year, while
+    # E is measured in kWh. VPP has no capex, so its annual fee is C^P.
+    # `p_fixed_om_cost` is the fixed O&M part of C^P, kept for reporting.
     power_cap_cost = []
+    power_fixed_om = []
     for resource in RESOURCE_NAMES[:4]:
-        power_cap_cost.append(
-            1000.0
-            * (
-                settings["power_capex_usd_per_kw"][resource] * capital_recovery
-                + settings["fixed_om_usd_per_kw_year"][resource]
-            )
-        )
-    power_cap_cost.append(1000.0 * settings["vpp_yearly_fee_usd_per_kw_year"])
+        fixed = 1000.0 * settings["fixed_om_usd_per_kw_year"][resource]
+        power_cap_cost.append(1000.0 * power_capex[resource] * capital_recovery + fixed)
+        power_fixed_om.append(fixed)
+    vpp_fee = 1000.0 * settings["vpp_yearly_fee_usd_per_kw_year"]
+    power_cap_cost.append(vpp_fee)
+    power_fixed_om.append(vpp_fee)
 
     energy_cap_cost = [
-        1000.0 * settings["energy_capex_usd_per_kwh"][resource] * capital_recovery
-        for resource in RESOURCE_NAMES[:3]
+        1000.0 * energy_capex[resource] * capital_recovery for resource in RESOURCE_NAMES[:3]
     ] + [0.0, 0.0]
-    energy_max = settings["e_max_mwh"] + [0.0, 0.0]
-    eta = settings["energy_efficiency"] + [1.0, 1.0]
+    energy_max = list(settings["e_max_mwh"]) + [0.0, 0.0]
+    eta = list(settings["energy_efficiency"]) + [1.0, 1.0]
+
+    marginal_cost = list(settings["marginal_cost_usd_per_mwh"])
+    marginal_cost[0] *= settings["diesel_running_cost_scale"]
 
     demand = []
     availability = []
@@ -458,32 +539,31 @@ def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
             [[settings["availability_during_event"]] * padded_horizon for _ in range(3)]
         )
         solar = [
-            settings["solar_profile"].get(
-                min(start_hour + t, max(settings["solar_profile"]))
-            )
+            settings["solar_profile"].get(min(start_hour + t, max(settings["solar_profile"])))
             for t in range(padded_horizon)
         ]
         generator_profiles.append(solar)
         vpp_start = settings["vpp_availability_at_event_start"]
         decline = settings["vpp_hourly_decline"]
         vpp = [
-            max(0.0, min(1.0, vpp_start * (1.0 - decline * t)))
-            for t in range(padded_horizon)
+            max(0.0, min(1.0, vpp_start * (1.0 - decline * t))) for t in range(padded_horizon)
         ]
         generator_profiles.append(vpp)
         availability.append(generator_profiles)
 
     data = {
-        "p_max": settings["p_max_mw"],
+        "p_max": list(settings["p_max_mw"]),
         "p_cap_cost": power_cap_cost,
+        "p_fixed_om_cost": power_fixed_om,
         "energy_indices": list(ENERGY_INDICES),
         "e_max": energy_max,
         "e_cap_cost": energy_cap_cost,
         "eta": eta,
-        "fixed_duration": settings["fixed_duration_h"],
-        "marginal_cost": settings["marginal_cost_usd_per_mwh"],
-        "emissions_rate": settings["emissions_tonnes_per_mwh"],
+        "fixed_duration": list(settings["fixed_duration_h"]),
+        "marginal_cost": marginal_cost,
+        "emissions_rate": list(settings["emissions_tonnes_per_mwh"]),
         "resource_type": list(RESOURCE_TYPES),
+        "resource_name": list(RESOURCE_NAMES),
         "availability": availability,
         "scenario_weight": [1.0 / scenario_count] * scenario_count,
         "duration": [scenario[1] for scenario in scenarios],
@@ -491,6 +571,7 @@ def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
         "start_hour": [scenario[0] for scenario in scenarios],
         "demand": demand,
         "sigma_max": settings["sigma_max"],
+        "shift_cost": settings["shift_cost_usd_per_mwh"],
         "events_per_year": settings["events_per_year"],
         "carbon_price": settings["carbon_price_usd_per_tonne"],
         "unserved_penalty": settings["unserved_penalty_usd_per_mwh"],
@@ -502,10 +583,10 @@ def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
 def _validate_model_data(
     data: Dict[str, Any], scenario_count: int, generator_count: int, horizon: int
 ) -> None:
-    required = (
+    per_generator = (
         "p_max",
         "p_cap_cost",
-        "energy_indices",
+        "p_fixed_om_cost",
         "e_max",
         "e_cap_cost",
         "eta",
@@ -513,49 +594,32 @@ def _validate_model_data(
         "marginal_cost",
         "emissions_rate",
         "resource_type",
-        "availability",
-        "scenario_weight",
-        "duration",
-        "kappa",
-        "start_hour",
-        "demand",
-        "sigma_max",
-        "events_per_year",
-        "carbon_price",
-        "unserved_penalty",
+        "resource_name",
     )
+    per_scenario = ("duration", "kappa", "start_hour", "scenario_weight")
+    scalars = ("sigma_max", "shift_cost", "events_per_year", "carbon_price", "unserved_penalty")
+    required = per_generator + per_scenario + scalars + ("energy_indices", "availability", "demand")
     missing = [field for field in required if field not in data]
     if missing:
         raise ValueError("Generated data is missing model fields: {}".format(", ".join(missing)))
 
-    for field in (
-        "p_max",
-        "p_cap_cost",
-        "e_max",
-        "e_cap_cost",
-        "eta",
-        "fixed_duration",
-        "marginal_cost",
-        "emissions_rate",
-        "resource_type",
-    ):
+    for field in per_generator:
         if len(data[field]) != generator_count:
             raise ValueError("{} must have one item per generator".format(field))
-    for field in ("duration", "kappa", "start_hour", "scenario_weight"):
+    for field in per_scenario:
         if len(data[field]) != scenario_count:
             raise ValueError("{} must have one item per scenario".format(field))
-    if len(data["demand"]) != scenario_count or any(
-        len(row) != horizon for row in data["demand"]
-    ):
+    for field in scalars:
+        if not math.isfinite(data[field]) or data[field] < 0:
+            raise ValueError("{} must be finite and nonnegative".format(field))
+    if len(data["demand"]) != scenario_count or any(len(row) != horizon for row in data["demand"]):
         raise ValueError("demand must have shape (scenarios, padded periods)")
     if len(data["availability"]) != scenario_count or any(
         len(scenario) != generator_count
         or any(len(generator_profile) != horizon for generator_profile in scenario)
         for scenario in data["availability"]
     ):
-        raise ValueError(
-            "availability must have shape (scenarios, generators, padded periods)"
-        )
+        raise ValueError("availability must have shape (scenarios, generators, padded periods)")
     if not math.isclose(sum(data["scenario_weight"]), 1.0, abs_tol=1e-12):
         raise ValueError("Scenario weights must sum to 1")
     if any(
@@ -569,219 +633,262 @@ def _validate_model_data(
         raise ValueError("Energy-limited generator efficiencies must be in (0, 1]")
 
 
-def _julia_vector(values: Sequence[Any], kind: str = "Float64") -> str:
-    if kind == "String":
-        rendered = [json.dumps(str(value), ensure_ascii=True) for value in values]
-    elif kind == "Int":
-        rendered = [str(int(value)) for value in values]
-    else:
-        rendered = [repr(float(value)) for value in values]
-    return "{}[{}]".format(kind, ", ".join(rendered))
+# --------------------------------------------------------------------------
+# Overrides and specs
+# --------------------------------------------------------------------------
 
 
-def _julia_data(data: Dict[str, Any]) -> str:
-    scenarios = len(data["duration"])
-    generators = len(data["p_max"])
-    horizon = len(data["demand"][0])
-    # Julia reshape is column-major: the first index (scenario) must vary
-    # fastest when flattening the scenario x generator x time array.
-    availability_flat = [
-        data["availability"][scenario][generator][time]
-        for time in range(horizon)
-        for generator in range(generators)
-        for scenario in range(scenarios)
-    ]
-    demand_flat = [
-        data["demand"][scenario][time]
-        for time in range(horizon)
-        for scenario in range(scenarios)
-    ]
-    fields = [
-        "data = (;",
-        "    p_max = {},".format(_julia_vector(data["p_max"])),
-        "    p_cap_cost = {},".format(_julia_vector(data["p_cap_cost"])),
-        "    energy_indices = {},".format(_julia_vector(data["energy_indices"], "Int")),
-        "    e_max = {},".format(_julia_vector(data["e_max"])),
-        "    e_cap_cost = {},".format(_julia_vector(data["e_cap_cost"])),
-        "    eta = {},".format(_julia_vector(data["eta"])),
-        "    fixed_duration = {},".format(_julia_vector(data["fixed_duration"])),
-        "    marginal_cost = {},".format(_julia_vector(data["marginal_cost"])),
-        "    emissions_rate = {},".format(_julia_vector(data["emissions_rate"])),
-        "    resource_type = {},".format(_julia_vector(data["resource_type"], "String")),
-        "    availability = reshape({}, {}, {}, {}),".format(
-            _julia_vector(availability_flat), scenarios, generators, horizon
-        ),
-        "    scenario_weight = {},".format(_julia_vector(data["scenario_weight"])),
-        "    duration = {},".format(_julia_vector(data["duration"], "Int")),
-        "    kappa = {},".format(_julia_vector(data["kappa"])),
-        "    start_hour = {},".format(_julia_vector(data["start_hour"], "Int")),
-        "    demand = reshape({}, {}, {}),".format(
-            _julia_vector(demand_flat), scenarios, horizon
-        ),
-        "    sigma_max = {},".format(repr(float(data["sigma_max"]))),
-        "    events_per_year = {},".format(repr(float(data["events_per_year"]))),
-        "    carbon_price = {},".format(repr(float(data["carbon_price"]))),
-        "    unserved_penalty = {}".format(repr(float(data["unserved_penalty"]))),
-        ")",
-    ]
-    return "\n".join(fields) + "\n"
+def _get_path(settings: Dict[str, Any], path: Sequence[Any]) -> float:
+    target: Any = settings
+    for key in path:
+        target = target[key]
+    return float(target)
 
 
-def _case_slug(key: str, index: int, value: float) -> str:
-    numeric = "{:.6g}".format(value).replace("-", "m").replace(".", "p")
-    return "{}_{:02d}_{}".format(key, index + 1, numeric)
+def _set_path(settings: Dict[str, Any], path: Sequence[Any], value: float) -> None:
+    target: Any = settings
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
 
 
-def _build_sensitivity_cases(
-    records: Sequence[Dict[str, Any]], base_settings: Dict[str, Any]
-) -> List[Dict[str, Any]]:
-    cases = []
-    for key, enabled in SENSITIVITY_SWITCHES.items():
-        if not enabled:
-            continue
-        if key not in SENSITIVITY_ROWS:
-            raise ValueError("Unknown sensitivity switch: {}".format(key))
-        low, high = _range_for_key(records, key)
-        curve = SENSITIVITY_CURVES.get(key, "linear")
-        for index, value in enumerate(_sweep(low, high, curve)):
-            settings = copy.deepcopy(base_settings)
-            if key == "events_per_year":
-                settings["events_per_year"] = value
-            elif key == "sigma_max":
-                settings["sigma_max"] = value
-            elif key == "power_capex_diesel":
-                settings["power_capex_usd_per_kw"][RESOURCE_NAMES[0]] = value
-            elif key == "power_capex_solar":
-                settings["power_capex_usd_per_kw"][RESOURCE_NAMES[3]] = value
-            elif key == "energy_capex_diesel":
-                settings["energy_capex_usd_per_kwh"][RESOURCE_NAMES[0]] = value
-            elif key == "power_capex_iron_air":
-                settings["power_capex_usd_per_kw"][RESOURCE_NAMES[2]] = value
-            elif key == "fixed_om_solar":
-                settings["fixed_om_usd_per_kw_year"][RESOURCE_NAMES[3]] = value
-            elif key == "vpp_yearly_fee":
-                settings["vpp_yearly_fee_usd_per_kw_year"] = value
-            elif key == "vpp_call_price":
-                settings["marginal_cost_usd_per_mwh"][4] = value
-            elif key == "carbon_price":
-                settings["carbon_price_usd_per_tonne"] = value
-            elif key == "unserved_penalty":
-                settings["unserved_penalty_usd_per_mwh"] = value
-            elif key == "vpp_availability":
-                settings["vpp_availability_at_event_start"] = value
-            elif key == "p_max_solar":
-                settings["p_max_mw"][3] = value
-            elif key == "p_max_vpp":
-                settings["p_max_mw"][4] = value
-            filename = _case_slug(key, index, value)
-            cases.append(
-                {
-                    "name": filename,
-                    "parameter": key,
-                    "value": value,
-                    "unit": _find_record(
-                        records, *SENSITIVITY_ROWS[key][:3], SENSITIVITY_ROWS[key][3]
-                    ).get("Unit"),
-                    "curve": curve,
-                    "data": _make_model_data(settings),
-                }
+def _apply_overrides(base: Dict[str, Any], overrides: Dict[str, float]) -> Dict[str, Any]:
+    settings = copy.deepcopy(base)
+    for param, value in overrides.items():
+        if param not in PARAMETERS:
+            raise ValueError(
+                "Unknown parameter {!r}; choose from: {}".format(param, ", ".join(PARAMETERS))
             )
+        _set_path(settings, PARAMETERS[param][0], float(value))
+    return settings
+
+
+def _sweep_values(
+    sweep: Dict[str, Any], records: Sequence[Dict[str, Any]], base: Dict[str, Any]
+) -> List[float]:
+    param = sweep.get("param")
+    if param not in PARAMETERS:
+        raise ValueError("Sweep has unknown param {!r}".format(param))
+    kinds = [kind for kind in ("values", "linspace", "logspace", "scale", "csv_range") if kind in sweep]
+    if len(kinds) != 1:
+        raise ValueError(
+            "Sweep {!r} needs exactly one of values, linspace, logspace, scale, csv_range".format(param)
+        )
+    kind = kinds[0]
+    spec = sweep[kind]
+    if kind == "values":
+        return [float(value) for value in spec]
+    if kind == "linspace":
+        low, high, points = spec
+        return _sweep(float(low), float(high), int(points), "linear")
+    if kind == "logspace":
+        low, high, points = spec
+        if low <= 0 or high <= 0:
+            raise ValueError("logspace bounds must be positive")
+        return [
+            math.exp(v) for v in _sweep(math.log(low), math.log(high), int(points), "linear")
+        ]
+    if kind == "scale":
+        base_value = _get_path(base, PARAMETERS[param][0])
+        return [base_value * float(multiplier) for multiplier in spec]
+    # csv_range
+    row = PARAMETERS[param][1]
+    if row is None:
+        raise ValueError("Parameter {!r} has no CSV row; use explicit values".format(param))
+    record = _find_record(records, *row)
+    bounds = _range_bounds(record.get("Range"), param)
+    if bounds is None or bounds[0] == bounds[1]:
+        raise ValueError("Parameter {!r} has no usable Range in the CSV".format(param))
+    return _sweep(bounds[0], bounds[1], int(spec), sweep.get("curve", "linear"))
+
+
+def _format_value(value: float) -> str:
+    return "{:.6g}".format(value).replace("-", "m").replace(".", "p").replace("+", "")
+
+
+def _cases_from_spec(
+    spec: Dict[str, Any], records: Sequence[Dict[str, Any]], base: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    fixed = {key: float(value) for key, value in spec.get("fixed", {}).items()}
+    for key in fixed:
+        if key not in PARAMETERS:
+            raise ValueError("Unknown parameter in [fixed]: {!r}".format(key))
+    sweeps = spec.get("sweep", [])
+    mode = spec.get("mode", "one_at_a_time")
+
+    cases: List[Dict[str, Any]] = []
+    if spec.get("include_base", True) or not sweeps:
+        cases.append({"name": "base", "swept": {}, "overrides": dict(fixed)})
+
+    if mode == "one_at_a_time":
+        for sweep in sweeps:
+            param = sweep["param"]
+            for index, value in enumerate(_sweep_values(sweep, records, base)):
+                cases.append(
+                    {
+                        "name": "{}_{:02d}_{}".format(param, index + 1, _format_value(value)),
+                        "swept": {param: value},
+                        "overrides": {**fixed, param: value},
+                    }
+                )
+    elif mode == "grid":
+        axes = [
+            [(sweep["param"], value) for value in _sweep_values(sweep, records, base)]
+            for sweep in sweeps
+        ]
+        for combo in itertools.product(*axes):
+            swept = dict(combo)
+            name = "__".join("{}_{}".format(p, _format_value(v)) for p, v in combo)
+            cases.append({"name": name, "swept": swept, "overrides": {**fixed, **swept}})
+    else:
+        raise ValueError("mode must be 'one_at_a_time' or 'grid', got {!r}".format(mode))
+
+    names = [case["name"] for case in cases]
+    if len(set(names)) != len(names):
+        raise ValueError("Spec produces duplicate case names")
+
+    bisect = spec.get("bisect")
+    if bisect is not None:
+        if bisect.get("field") not in BISECT_FIELDS:
+            raise ValueError(
+                "bisect.field must be one of {}".format(", ".join(BISECT_FIELDS))
+            )
+        for key in ("lo", "hi", "metric", "threshold", "tol"):
+            if key not in bisect:
+                raise ValueError("bisect needs {!r}".format(key))
     return cases
 
 
-def load_run_inputs(run_id: str, case: Optional[str] = None) -> Dict[str, Any]:
-    """Load base or named sensitivity data from ``inputs/<run_id>``."""
-    run_folder = (INPUTS_DIR / run_id).resolve()
-    if run_folder.parent != INPUTS_DIR.resolve() or not run_folder.is_dir():
-        raise FileNotFoundError("Run folder not found under inputs/: {}".format(run_id))
-    if case is None or case == "base":
-        input_path = run_folder / "model_inputs.json"
+def _git_info() -> Dict[str, Any]:
+    def run(*args: str) -> Optional[str]:
+        try:
+            return subprocess.run(
+                ["git", *args], cwd=ROOT, capture_output=True, text=True, check=True
+            ).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+
+    status = run("status", "--porcelain")
+    return {
+        "commit": run("rev-parse", "HEAD"),
+        "branch": run("rev-parse", "--abbrev-ref", "HEAD"),
+        "dirty": bool(status) if status is not None else None,
+    }
+
+
+def _write_json(path: Path, value: Any) -> None:
+    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def _write_scenarios(path: Path, data: Dict[str, Any]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as target:
+        writer = csv.writer(target)
+        writer.writerow(["scenario", "start_hour", "end_hour", "duration_h", "depth", "weight"])
+        for index, (start, duration, depth, weight) in enumerate(
+            zip(data["start_hour"], data["duration"], data["kappa"], data["scenario_weight"]),
+            start=1,
+        ):
+            writer.writerow([index, start, start + duration, duration, depth, weight])
+
+
+def prepare_batch(spec_path: Optional[Path] = None, runs_dir: Path = RUNS_DIR) -> Path:
+    """Write the input files for every case in a spec (or the base case only)."""
+    if spec_path is None:
+        spec: Dict[str, Any] = {"name": "base", "description": "Base case only"}
     else:
-        if Path(case).name != case:
-            raise ValueError("case must be 'base' or a generated sensitivity case name")
-        case_name = case[:-5] if case.endswith(".json") else case
-        input_path = run_folder / "sensitivity_cases" / (case_name + ".json")
-    if not input_path.is_file():
-        raise FileNotFoundError("Input file not found for run: {}".format(input_path))
-    with input_path.open("r", encoding="utf-8") as source:
+        if tomllib is None:
+            raise RuntimeError("Reading a spec needs Python 3.11+; run with `uv run`")
+        with spec_path.open("rb") as source:
+            spec = tomllib.load(source)
+    name = spec.get("name") or (spec_path.stem if spec_path else "base")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        raise ValueError("Spec name must use letters, digits, '_' or '-' only")
+
+    records = _records(ASSUMPTIONS_PATH)
+    base = _assumptions(records)
+    cases = _cases_from_spec(spec, records, base)
+    for case in cases:
+        case["data"] = _make_model_data(_apply_overrides(base, case["overrides"]))
+
+    # Every case must share the scenario set so batch plots can rely on one
+    # scenarios.csv.
+    first = cases[0]["data"]
+    for case in cases[1:]:
+        for field in ("start_hour", "duration", "kappa", "scenario_weight"):
+            if case["data"][field] != first[field]:
+                raise ValueError("Case {} changes the scenario set".format(case["name"]))
+
+    batch_id = "{}_{}".format(datetime.now().strftime("%Y%m%d_%H%M%S"), name)
+    batch_dir = runs_dir / batch_id
+    (batch_dir / "cases").mkdir(parents=True, exist_ok=False)
+    for case in cases:
+        case_dir = batch_dir / "cases" / case["name"]
+        case_dir.mkdir()
+        _write_json(case_dir / "inputs.json", case["data"])
+        _write_json(
+            case_dir / "case.json",
+            {"name": case["name"], "swept": case["swept"], "overrides": case["overrides"]},
+        )
+    _write_scenarios(batch_dir / "scenarios.csv", first)
+    shutil.copy2(ASSUMPTIONS_PATH, batch_dir / "input_assumptions.csv")
+
+    _write_json(
+        batch_dir / "batch.json",
+        {
+            "batch_id": batch_id,
+            "name": name,
+            "description": spec.get("description", ""),
+            "generated_at": datetime.now().astimezone().isoformat(),
+            "spec_file": (
+                str(spec_path.relative_to(ROOT))
+                if spec_path and spec_path.is_relative_to(ROOT)
+                else (str(spec_path) if spec_path else None)
+            ),
+            "spec": spec,
+            "git": _git_info(),
+            "assumptions_sha256": hashlib.sha256(ASSUMPTIONS_PATH.read_bytes()).hexdigest(),
+            "asset_lifetime_years": ASSET_LIFETIME_YEARS,
+            "capital_recovery_factor": _capital_recovery_factor(base["cost_of_capital"]),
+            "cost_of_capital_as_read": base["cost_of_capital"],
+            "capital_cost_method": (
+                "CRF = r(1+r)^n / ((1+r)^n - 1); r is the cost of capital "
+                "(7.7 is interpreted as 7.7%), and n is ASSET_LIFETIME_YEARS."
+            ),
+            "base_values": {
+                param: _get_path(base, PARAMETERS[param][0]) for param in PARAMETERS
+            },
+            "cases": [
+                {"name": case["name"], "swept": case["swept"], "overrides": case["overrides"]}
+                for case in cases
+            ],
+        },
+    )
+    return batch_dir
+
+
+def load_case(batch: str, case: str = "base") -> Dict[str, Any]:
+    """Load the model data of one case from ``runs/<batch>/cases/<case>``."""
+    path = RUNS_DIR / batch / "cases" / case / "inputs.json"
+    with path.open("r", encoding="utf-8") as source:
         return json.load(source)
 
 
-def prepare_inputs() -> Path:
-    records = _records(WORKBOOK_PATH)
-    settings = _assumptions(records)
-    base_data = _make_model_data(settings)
-    sensitivity_cases = _build_sensitivity_cases(records, settings)
-
-    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_folder = INPUTS_DIR / run_id
-    run_folder.mkdir(parents=True, exist_ok=False)
-    (run_folder / "model_inputs.json").write_text(
-        json.dumps(base_data, indent=2, allow_nan=False) + "\n", encoding="utf-8"
-    )
-    (run_folder / "model_inputs.jl").write_text(
-        _julia_data(base_data), encoding="utf-8"
-    )
-
-    sensitivity_dir = run_folder / "sensitivity_cases"
-    if sensitivity_cases:
-        sensitivity_dir.mkdir()
-    manifest_cases = []
-    for case in sensitivity_cases:
-        json_name = case["name"] + ".json"
-        julia_name = case["name"] + ".jl"
-        (sensitivity_dir / json_name).write_text(
-            json.dumps(case["data"], indent=2, allow_nan=False) + "\n",
-            encoding="utf-8",
-        )
-        (sensitivity_dir / julia_name).write_text(
-            _julia_data(case["data"]), encoding="utf-8"
-        )
-        manifest_cases.append(
-            {
-                "name": case["name"],
-                "parameter": case["parameter"],
-                "value": case["value"],
-                "unit": case["unit"],
-                "curve": case["curve"],
-                "json_file": "sensitivity_cases/" + json_name,
-                "julia_file": "sensitivity_cases/" + julia_name,
-            }
-        )
-
-    manifest = {
-        "run_id": run_id,
-        "generated_at": datetime.now().astimezone().isoformat(),
-        "source_workbook": WORKBOOK_PATH.name,
-        "source_workbook_copy": WORKBOOK_PATH.name,
-        "asset_lifetime_years": ASSET_LIFETIME_YEARS,
-        "capital_recovery_factor": _capital_recovery_factor(settings["cost_of_capital"]),
-        "cost_of_capital_as_read": settings["cost_of_capital"],
-        "capital_cost_method": (
-            "CRF = r(1+r)^n / ((1+r)^n - 1); r is the workbook cost of capital "
-            "(7.7 is interpreted as 7.7%), and n is ASSET_LIFETIME_YEARS."
-        ),
-        "sensitivity_curves": SENSITIVITY_CURVES,
-        "sensitivity_points": SENSITIVITY_POINTS,
-        "duplicate_row_choices": {
-            "{}|{}|{}".format(*key): choice for key, choice in DUPLICATE_ROW_CHOICES.items()
-        },
-        "sensitivity_cases": manifest_cases,
-        "usage": (
-            "In model.ipynb run include(\"inputs/{}/model_inputs.jl\"); "
-            "the generated file defines data.".format(run_id)
-        ),
-    }
-    (run_folder / "manifest.json").write_text(
-        json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
-    )
-    shutil.copy2(WORKBOOK_PATH, run_folder / WORKBOOK_PATH.name)
-    return run_folder
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--spec", type=Path, help="TOML batch spec (default: base case only)")
+    parser.add_argument("--runs-dir", type=Path, default=RUNS_DIR)
+    args = parser.parse_args()
+    spec_path = args.spec.resolve() if args.spec else None
+    batch_dir = prepare_batch(spec_path, args.runs_dir.resolve())
+    with (batch_dir / "batch.json").open(encoding="utf-8") as source:
+        count = len(json.load(source)["cases"])
+    try:
+        shown = batch_dir.relative_to(ROOT)
+    except ValueError:
+        shown = batch_dir
+    print("Prepared {} case(s): {}".format(count, shown))
+    print("Solve with: julia --project scripts/run_batch.jl {}".format(shown))
 
 
 if __name__ == "__main__":
-    output_folder = prepare_inputs()
-    print("Prepared model inputs: {}".format(output_folder.relative_to(ROOT)))
-    print("Julia include: include({})".format(json.dumps(
-        str(output_folder.relative_to(ROOT) / "model_inputs.jl")
-    )))
+    main()

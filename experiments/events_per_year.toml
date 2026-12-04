@@ -1,0 +1,6 @@
+name = "events_per_year"
+description = "Number of curtailment events per year (Aurora 2026 range)."
+
+[[sweep]]
+param = "events_per_year"
+values = [6, 12, 19, 28, 38]
