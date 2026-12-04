@@ -25,7 +25,8 @@ julia --project -e 'using Pkg; Pkg.instantiate()'   # JuMP, Gurobi, JSON3, CSV, 
 ```
 
 Python scripts run with `uv run`, which installs their inline dependencies.
-Gurobi needs a valid license.
+Without `uv`, plain `python3` works if pandas, numpy and matplotlib are
+installed. Gurobi needs a valid license.
 
 ## Running a batch
 
@@ -106,6 +107,10 @@ Overrides apply to the raw assumptions before costs are annualized.
 | `unserved_penalty` | 35k to 540k $/MWh |
 | `events_per_year` | 6 to 38 events per year |
 | `all_sensitivities` | All of the above (fewer carbon points) in one batch, for the small-multiples figure |
+
+No spec yet sweeps `shift_cost`, `sigma_max` or the VPP inputs
+(`vpp_call_price`, `vpp_availability`, `vpp_yearly_fee`, `p_max_vpp`), although
+the report cites shift costs of 30 and 600 $/MWh as sensitivities.
 
 ## Notes
 
