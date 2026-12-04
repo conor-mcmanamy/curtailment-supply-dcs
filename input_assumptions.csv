@@ -1,0 +1,49 @@
+﻿Category,Symbol,Input,Resource,Value (base),Range,Unit,Status,Source
+Curtailment,h0,Event start hours,All,"4, 5, 6 p.m.",,clock hour (CDT),Assumption,ERCOT MORA 2025 (peak and highest-risk hours)
+Curtailment,L,Event durations in hour-long steps,All,3 to 9,,hours,Have,"Aurora for Google & V-Wire 2026, ERCOT PCLR study (PDF in project folder) p. 30, 45; Cornell 2026 p. 28"
+Curtailment,kappa,Event depth (share of load curtailed),All,"0.25, 0.5, 0.75, 1.0",,share,Have,"Aurora for Google & V-Wire 2026, ERCOT PCLR study (PDF in project folder) p. 30; Duke 2025 p. 20; EPRI 2026 Table 1"
+Curtailment,Omega,Number of scenarios,All,84,,count,Have,Start hours x durations x depths
+Curtailment,w,Scenario weight,All,0.0119,equal,share,Assumption,Our assumption
+Curtailment,N,Curtailment events per year,All,19,6 to 38,events/yr,Have,"Aurora for Google & V-Wire 2026, ERCOT PCLR study (PDF in project folder) p. 45, North Hub"
+Curtailment,D,Data center load,All,100,,MW,Assumption,"Flat load, our assumption"
+Curtailment,sigma_max,Max share of load that can be shifted,All,0.1,0 to 0.5,share,Have,"Acun et al ""Investigating Power Consumption Flexibility of AI Data centers for Demand Response participation""; Carbon Aware computing paper from Google."
+Build cost,,cost of capital,All,7.7,,share,Have,Lazard LCOE analysis 2026
+Build cost,C^P,Power build cost,Diesel (Tier 4),630,518 to 900,$/kW,Have,Datacentres.com 2026 + Tier 4 premium (PowerGen Enterprises); 15S09_Parameter_Data_v2.xlsx
+Build cost,C^P,Power build cost,Li-ion battery,382,,$/kW,Have,NREL battery cost projections 2025 (power part)
+Build cost,C^P,Power build cost,Iron-air (100 h),2000,1700 to 2400,$/kW,Have,All cost in energy part (Form Energy)
+Build cost,C^P,Power build cost,Solar PV,1360,"1,360 to 1,865",$/kW,Have,"Berkeley Lab Utility-Scale Solar 2024, Texas 2023 median"
+Build cost,C^P,Power build cost,VPP contract,0,,$/kW,Have,No build cost; yearly fee below
+Build cost,C^E,Energy build cost,Diesel (Tier 4),0.5,0.33 to 0.61,$/kWh,Assumption,"Envelope math,midrange of two estimates based on other assumptions"
+Build cost,C^E,Energy build cost,Li-ion battery,247,,$/kWh,Have,NREL battery cost projections 2025 (energy part)
+Build cost,C^E,Energy build cost,Iron-air (100 h),20.5,17 to 33,$/kWh,Have,Form Energy / Xcel; Google analysis (high)
+Fixed cost,,Fixed O&M,Diesel (Tier 4),22.5,,$/kW-yr,Have,RenewEconomy (diesel gensets)
+Fixed cost,,Fixed O&M,Li-ion battery,53.4,,$/kW-yr,Have,NREL 2025 (4% of capex)
+Fixed cost,,Fixed O&M,Iron-air (100 h),19,,$/kW-yr,Have,All cost in energy part (Form Energy)
+Fixed cost,,Fixed O&M,Solar PV,11,11 to 24,$/kW-yr,Have,"Berkeley Lab 2024 (national, excl. taxes, land)"
+Fixed cost,,VPP yearly fee,VPP contract,60,43 to 119,$/kW-yr,Have,Thunder Said Energy (Voltus cases); DOE VPP Liftoff; PJM capacity price (high)
+Running cost,pi_MC,Fuel + variable O&M,Diesel (Tier 4),291,,$/MWh,Have,"EIA diesel price, 8,530 Btu/kWh heat rate; 15S09_Parameter_Data_v2.xlsx"
+Running cost,pi_MC,Running cost,Li-ion battery,0,,$/MWh,Have,Charged before the event
+Running cost,pi_MC,Running cost,Iron-air (100 h),0,,$/MWh,Have,Charged before the event
+Running cost,pi_MC,Running cost,Solar PV,0,,$/MWh,Have,No fuel
+Running cost,pi_MC,VPP call price,VPP contract,1000,"0 to 1,849",$/MWh,Assumption,No contract price found; PJM MIC 2025; confirm with Leap
+Carbon,pi_c,Carbon price,All,0,0 to 190,$/t CO2,Have,Texas has none today; high = EPA social cost of carbon
+Carbon,e,CO2 emissions,Diesel (Tier 4),0.631,,t/MWh,Have,EPA GHG Emission Factors Hub 2024
+Carbon,e,CO2 emissions,"Batteries, solar, VPP",0,,t/MWh,Assumption,No direct emissions during the event
+Reliability,pi_UE,Penalty for unserved load (VOLL) - Brattle (system),All,35000,"20,000 to 70,000",$/MWh,Have,Brattle / ERCOT VOLL study 2024. Note this is system wide.
+Reliability,pi_UE,Penalty for unserved load (VOLL) - FTI (high),All,540000,,$/MWh,Have,FTI 2024 (high value)
+Technical,eta,Discharge efficiency,Diesel (Tier 4),1,,share,Assumption,Tank counted in MWh of output
+Technical,eta,Discharge efficiency,Li-ion battery,0.92,,share,Have,Square root of 85% round trip (NREL 2025)
+Technical,eta,Discharge efficiency,Iron-air (100 h),0.61,,share,Have,Square root of 37.5% round trip (Energy-Storage.news 2026)
+Technical,alpha,Availability during event,"Diesel, Li-ion, iron-air",1,,share,Assumption,Full output while fuel or charge lasts
+Technical,alpha,Availability at start of event,VPP contract,0.86,0.78 to 1.0,share,Have,"PJM DR performance reports 2022, 2024/25"
+Technical,delta,VPP hourly decline (linear),VPP contract,0.2,,share of starting output per hour,Assumption,Our assumption: delivery falls by 20% of its starting level each hour
+Technical,alpha,"Solar output, 4 p.m.",Solar PV,0.44,,per kW installed,Have,"NREL PVWatts v8, Dallas, average Jun to Sep"
+Technical,alpha,"Solar output, 5 p.m.",Solar PV,0.31,,per kW installed,Have,NREL PVWatts v8
+Technical,alpha,"Solar output, 6 p.m.",Solar PV,0.15,,per kW installed,Have,NREL PVWatts v8
+Technical,alpha,"Solar output, 7 p.m.",Solar PV,0.03,,per kW installed,Have,NREL PVWatts v8
+Technical,alpha,"Solar output, 8 p.m. onward",Solar PV,0,,per kW installed,Have,NREL PVWatts v8
+Site limits,P^max,Max power that can be built,"Diesel, Li-ion, iron-air",100,,MW,Assumption,Set so it never binds: full load (100 MW) for the longest event (9 h)
+Site limits,P^max,Max power that can be built,Solar PV,20,"0, 20, 50",MW,Assumption,Spare land: about 100 to 150 acres at 5 to 8 acres per MW
+Site limits,P^max,Max power that can be contracted,VPP contract,20,"0, 20, 50",MW,Assumption,Flexible demand available near the site; our assumption
+Site limits,E^max,Max energy that can be built,"Diesel, Li-ion, iron-air",900,,MWh,Assumption,Set so it never binds: full load (100 MW) for the longest event (9 h)
+,,,,,,,,
