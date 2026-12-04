@@ -50,7 +50,7 @@ runs/<YYYYMMDD_HHMMSS>_<name>/
   summary.csv             one row per case: swept values, costs, builds, clean shares
   bisect.json             threshold search result, if the spec has [bisect]
   run.log
-  figures/                scenario_set, carbon_clean_*_share, sensitivity_power_mw / _energy_mwh
+  figures/                scenario_set(_solar), carbon_clean_*_share, sensitivity_power_mw / _energy_mwh
   cases/<case>/
     inputs.json case.json   model data and the overrides that define the case
     summary.json            scalar results
@@ -78,12 +78,12 @@ include_base = true           # also solve the base case
 unserved_penalty = 70000
 [[sweep]]
 param = "carbon_price"
-linspace = [0, 1900, 41]      # or values = [...], logspace = [lo, hi, n],
+linspace = [0, 5000, 51]      # or values = [...], logspace = [lo, hi, n],
                               # scale = [...] (x base value), csv_range = n
 [bisect]                      # optional: smallest field value with metric <= threshold
 field = "carbon_price"
 lo = 0
-hi = 1900
+hi = 5000
 metric = "emitting_power_mw"
 threshold = 1e-6
 tol = 1.0
@@ -99,7 +99,7 @@ Overrides apply to the raw assumptions before costs are annualized.
 
 | Spec | Sweep |
 |---|---|
-| `carbon_sweep` | Carbon price 0 to 1,900 $/t (10x the 190 $/t EPA social cost), with bisection for the fully clean price |
+| `carbon_sweep` | Carbon price 0 to 5,000 $/t (190 $/t is the EPA social cost), with bisection for the fully clean price |
 | `battery_cost` | Li-ion build cost x 1.0, 0.85, 0.7, 0.55, 0.4 |
 | `fuel_shortage` | Diesel running cost x 1 to 5 |
 | `diesel_turbine_cap` | Diesel MW cap 0 to 20 |

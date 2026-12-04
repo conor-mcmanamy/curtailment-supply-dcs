@@ -9,7 +9,8 @@
 Batch figures go to runs/<batch>/figures/:
 
 - scenario_set.png: every scenario as a segment from start to end hour (x),
-  at its depth (y), stacked by scenario index (z)
+  one row per scenario index (y), coloured by depth
+- scenario_set_solar.png: the same, with hourly solar availability above it
 - carbon_clean_energy_share.png (primary) and carbon_clean_capacity_share.png:
   clean share vs carbon price, if the batch sweeps carbon_price
 - sensitivity_power_mw.png and sensitivity_energy_mwh.png: installed capacity by
@@ -134,32 +135,119 @@ def _save(fig, path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
+def _ordinal_blues(n: int) -> list[str]:
+    """n ordered steps of the blue ramp, light to dark, from step 250 up (the
+    lightest step that still reads against a white surface)."""
+    ramp = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96", "#0e3d7e"]
+    if n == 1:
+        return [ramp[2]]
+    return [ramp[round(i * (len(ramp) - 1) / (n - 1))] for i in range(n)]
+
+
+def _draw_scenarios(ax, scenarios: pd.DataFrame) -> list[int]:
+    """Scenario bars (start to end hour, one row per index, coloured by
+    depth). Returns the clock hours spanned, for the x-axis."""
+    depths = sorted(scenarios.depth.unique())
+    colors = dict(zip(depths, _ordinal_blues(len(depths))))
+    for depth in depths:
+        rows = scenarios[scenarios.depth == depth]
+        ax.hlines(rows.scenario, rows.start_hour, rows.end_hour, color=colors[depth],
+                  linewidth=2.5, label="{:.0%}".format(depth))
+    hours = list(range(int(scenarios.start_hour.min()), int(scenarios.end_hour.max()) + 1))
+    ax.set_xticks(hours, ["{:02d}:00".format(h % 24) for h in hours])
+    ax.set_xlim(hours[0] - 0.3, hours[-1] + 0.3)
+    ax.set_ylim(scenarios.scenario.max() + 1, 0)
+    ax.set_xlabel("Time of day (event start to end)")
+    ax.set_ylabel("Scenario index")
+    ax.grid(axis="y", visible=False)
+    ax.legend(title="Depth (share of load curtailed)", title_fontsize=8, loc="upper left",
+              bbox_to_anchor=(1.0, 1.0))
+    return hours
+
+
+def _solar_profile(batch: Path) -> dict[int, float]:
+    """Solar availability (output per MW installed) by clock hour, read from
+    the first case's inputs. Hour h covers h:00 to h+1:00."""
+    case_inputs = sorted((batch / "cases").glob("*/inputs.json"))
+    if not case_inputs:
+        return {}
+    data = json.loads(case_inputs[0].read_text())
+    if "PV" not in data["resource_type"]:
+        return {}
+    pv = data["resource_type"].index("PV")
+    profile: dict[int, float] = {}
+    for start, duration, availability in zip(
+        data["start_hour"], data["duration"], data["availability"]
+    ):
+        for t in range(duration):
+            profile.setdefault(start + t, availability[pv][t])
+    return dict(sorted(profile.items()))
+
+
 def plot_scenario_set(batch: Path) -> None:
     scenarios = pd.read_csv(batch / "scenarios.csv")
-    fig = plt.figure(figsize=(7, 5.5))
-    ax = fig.add_subplot(projection="3d")
-    for row in scenarios.itertuples():
-        ax.plot(
-            [row.start_hour, row.end_hour],
-            [row.depth, row.depth],
-            [row.scenario, row.scenario],
-            color=SINGLE_COLOR,
-            linewidth=1.5,
-            solid_capstyle="round",
-        )
-    hours = range(int(scenarios.start_hour.min()), int(scenarios.end_hour.max()) + 1, 2)
-    ax.set_xticks(list(hours))
-    ax.set_xticklabels(["{:02d}:00".format(h % 24) for h in hours])
-    ax.set_yticks(sorted(scenarios.depth.unique()))
-    ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
-    ax.set_xlabel("Time (event start to end)")
-    ax.set_ylabel("Depth (share of load curtailed)")
-    ax.set_zlabel("Scenario index")
-    ax.set_title(
-        "Curtailment scenario set ({} events, equally weighted)".format(len(scenarios))
-    )
-    ax.view_init(elev=22, azim=-60)
+    title = "Curtailment scenario set ({} events, equally weighted)".format(len(scenarios))
+    fig, ax = plt.subplots(figsize=(7, 0.07 * len(scenarios) + 1.6))
+    _draw_scenarios(ax, scenarios)
+    ax.set_title(title)
     _save(fig, batch / "figures" / "scenario_set.png")
+
+    # Same chart with solar availability above it on a shared time axis.
+    profile = _solar_profile(batch)
+    if not profile:
+        return
+    fig, (ax_pv, ax) = plt.subplots(
+        2, 1, figsize=(7, 0.07 * len(scenarios) + 3.0), sharex=True,
+        gridspec_kw={"height_ratios": [1, 4.5], "hspace": 0.08},
+    )
+    _draw_scenarios(ax, scenarios)
+    hours = list(profile)
+    values = [profile[h] for h in hours]
+    ax_pv.bar(hours, values, width=1.0, align="edge", color=RESOURCE_COLORS["PV"],
+              edgecolor="white", linewidth=1)
+    for h, v in zip(hours, values):
+        if v > 0:
+            ax_pv.annotate("{:.0%}".format(v), (h + 0.5, v), xytext=(0, 2),
+                           textcoords="offset points", ha="center", fontsize=7, color=INK)
+    ax_pv.set_ylim(0, max(max(values) * 1.3, 0.05))
+    ax_pv.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+    ax_pv.set_ylabel("Solar output\n(share of MW)")
+    ax_pv.grid(axis="x", visible=False)
+    ax_pv.tick_params(axis="x", labelbottom=False)
+    ax_pv.set_title(title + " with solar availability")
+    # Faint solar-hour bands behind the scenarios show the overlap.
+    for h, v in zip(hours, values):
+        if v > 0:
+            ax.axvspan(h, h + 1, color=RESOURCE_COLORS["PV"], alpha=0.12 * v / max(values) + 0.04,
+                       linewidth=0, zorder=0)
+    _save(fig, batch / "figures" / "scenario_set_solar.png")
+
+
+def _label_sweep_axis(ax, values, base, panel_width_in: float) -> None:
+    """Tick every bar; label at most ~8 (always the first, last and base
+    value); angle the labels if they still would not fit the panel."""
+    x = np.arange(len(values))
+    step = max(1, int(np.ceil(len(values) / 8)))
+    forced = {len(values) - 1}
+    if base is not None:
+        forced |= {i for i, v in enumerate(values) if np.isclose(v, base)}
+    # Regular labels too close to a forced one (last or base) are dropped.
+    gap = max(1, step / 2)
+    keep = forced | {
+        i for i in range(0, len(values), step) if all(abs(i - f) >= gap for f in forced)
+    }
+    labels = [_value_label(v) if i in keep else "" for i, v in enumerate(values)]
+    ax.set_xticks(x, labels)
+    chars = sum(len(label) + 2 for label in labels if label)
+    if chars * 0.065 > 0.85 * panel_width_in:  # ~0.065 in per character at 9 pt
+        for tick in ax.get_xticklabels():
+            tick.set_rotation(35)
+            tick.set_ha("right")
+            tick.set_rotation_mode("anchor")
+    for tick, v in zip(ax.get_xticklabels(), values):
+        if base is not None and np.isclose(v, base):
+            tick.set_fontweight("bold")
+            tick.set_color(INK)
 
 
 def plot_carbon_sweep(batch: Path, summary: pd.DataFrame, info: dict) -> None:
@@ -249,8 +337,12 @@ def plot_sensitivity_capacity(batch: Path, summary: pd.DataFrame, info: dict) ->
             continue
         ncols = min(3, len(params))
         nrows = int(np.ceil(len(params) / ncols))
+        # Widen panels for long sweeps (about 0.16 in per bar), and never make
+        # the figure narrower than the legend row.
+        most_points = max((single.swept_param == p).sum() for p in params)
+        panel_w = max(3.4, min(10.0, 0.16 * most_points + 1.0), 9.0 / ncols)
         fig, axes = plt.subplots(
-            nrows, ncols, figsize=(3.4 * ncols, 2.9 * nrows), squeeze=False, sharey=True
+            nrows, ncols, figsize=(panel_w * ncols, 2.9 * nrows), squeeze=False, sharey=True
         )
         for ax, param in zip(axes.flat, params):
             rows = single[single.swept_param == param].sort_values("swept_" + param)
@@ -269,14 +361,8 @@ def plot_sensitivity_capacity(batch: Path, summary: pd.DataFrame, info: dict) ->
                     label=RESOURCE_LABELS[r],
                 )
                 bottom += values
-            values = rows["swept_" + param].to_numpy()
-            ax.set_xticks(x)
-            ax.set_xticklabels([_value_label(v) for v in values], rotation=0)
-            base = base_values.get(param)
-            for tick, v in zip(ax.get_xticklabels(), values):
-                if base is not None and np.isclose(v, base):
-                    tick.set_fontweight("bold")
-                    tick.set_color(INK)
+            _label_sweep_axis(ax, rows["swept_" + param].to_numpy(), base_values.get(param),
+                              panel_w)
             ax.set_xlabel(PARAM_LABELS.get(param, param))
             ax.grid(axis="x", visible=False)
             ax.set_title(PARAM_LABELS.get(param, param).split(" (")[0], fontsize=9)

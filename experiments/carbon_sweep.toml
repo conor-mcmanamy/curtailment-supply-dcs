@@ -1,16 +1,16 @@
 name = "carbon_sweep"
-description = """Carbon price from 0 to 10x the reference (190 $/t, EPA social cost of carbon; \
+description = """Carbon price from 0 to 5,000 $/t (about 26x the 190 $/t EPA social cost of carbon; \
 the CSV base is 0). The bisection finds the lowest price at which no emitting capacity is built."""
 include_base = true
 
 [[sweep]]
 param = "carbon_price"
-linspace = [0, 1900, 41]
+linspace = [0, 5000, 51]
 
 [bisect]
 field = "carbon_price"
 lo = 0
-hi = 1900
+hi = 5000
 metric = "emitting_power_mw"
 threshold = 1e-6
 tol = 1.0
