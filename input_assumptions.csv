@@ -20,6 +20,7 @@ Build cost,,Battery cost learning multiplier,Li-ion battery,1,"1, 0.85, 0.7, 0.5
 Build cost,C^E,Energy build cost,Iron-air (100 h),0,,$/kWh,Have,Included in the power cost (Form Energy package price per kW); was 20.5 $/kWh (17 to 33) before Dec 3 fix
 Fixed cost,,Fixed O&M,Diesel (Tier 4),22.5,,$/kW-yr,Have,RenewEconomy (diesel gensets)
 Fixed cost,,Fixed O&M,Li-ion battery,53.4,,$/kW-yr,Have,NREL 2025 (4% of capex)
+Fixed cost,,Battery market revenue (credit),Li-ion battery,0,"0, 24, 29, 56, 93, 193",$/kW-yr,Assumption,"ERCOT fleet-average BESS revenue per kW (Modo Energy index): 2023 ~193, 2024 ~56, 2025 ~29, 2026 YTD ~24, 2023-25 mean ~93. Exploratory; credited against Li-ion C^P"
 Fixed cost,,Fixed O&M,Iron-air (100 h),19,,$/kW-yr,Have,Form Energy (per kW of a 100 h unit)
 Fixed cost,,Fixed O&M,Solar PV,11,11 to 24,$/kW-yr,Have,"Berkeley Lab 2024 (national, excl. taxes, land)"
 Fixed cost,,VPP yearly fee,VPP contract,60,43 to 119,$/kW-yr,Have,Thunder Said Energy (Voltus cases); DOE VPP Liftoff; PJM capacity price (high)
@@ -38,6 +39,7 @@ Technical,eta,Discharge efficiency,Diesel (Tier 4),1,,share,Assumption,Tank coun
 Technical,eta,Discharge efficiency,Li-ion battery,0.92,,share,Have,Square root of 85% round trip (NREL 2025)
 Technical,eta,Discharge efficiency,Iron-air (100 h),0.61,,share,Have,Square root of 37.5% round trip (Energy-Storage.news 2026)
 Technical,E/P,Fixed storage duration (E = duration x P),Iron-air (100 h),100,,hours,Have,Form Energy 100 h unit: MWh is tied to MW
+Technical,E/P min,Minimum storage duration (E >= duration x P),Li-ion battery,2,,hours,Assumption,"Typical new ERCOT build (Modo 2025); stops the model earning trading revenue on MW with no MWh"
 Technical,alpha,Availability during event,"Diesel, Li-ion, iron-air",1,,share,Assumption,Full output while fuel or charge lasts
 Technical,alpha,Availability at start of event,VPP contract,0.86,0.78 to 1.0,share,Have,"PJM DR performance reports 2022, 2024/25"
 Technical,delta,VPP hourly decline (linear),VPP contract,0.2,,share of starting output per hour,Assumption,Our assumption: delivery falls by 20% of its starting level each hour

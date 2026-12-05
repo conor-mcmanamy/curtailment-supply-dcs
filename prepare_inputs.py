@@ -125,6 +125,10 @@ PARAMETERS: Dict[str, Tuple[Tuple[Any, ...], Optional[Tuple[Any, ...]]]] = {
         ("battery_cost_scale",),
         ("Build cost", None, RESOURCE_NAMES[1], "Battery cost learning multiplier"),
     ),
+    "battery_revenue": (
+        ("battery_revenue_usd_per_kw_year",),
+        ("Fixed cost", None, RESOURCE_NAMES[1], "Battery market revenue (credit)"),
+    ),
     "fixed_om_solar": (
         ("fixed_om_usd_per_kw_year", RESOURCE_NAMES[3]),
         ("Fixed cost", None, RESOURCE_NAMES[3], "Fixed O&M"),
@@ -416,6 +420,9 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             records, "Build cost", None, RESOURCE_NAMES[1], "Battery cost learning multiplier"
         ),
         "fixed_om_usd_per_kw_year": fixed_om,
+        "battery_revenue_usd_per_kw_year": _base_value(
+            records, "Fixed cost", None, RESOURCE_NAMES[1], "Battery market revenue (credit)"
+        ),
         "vpp_yearly_fee_usd_per_kw_year": vpp_fee,
         "marginal_cost_usd_per_mwh": [
             _base_value(records, "Running cost", "pi_MC", name) for name in RESOURCE_NAMES
@@ -474,6 +481,14 @@ def _assumptions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             0.0,
             0.0,
         ],
+        # Minimum hours of storage per MW (E >= duration x P); 0 means none.
+        "min_duration_h": [
+            0.0,
+            _base_value(records, "Technical", "E/P min", RESOURCE_NAMES[1]),
+            0.0,
+            0.0,
+            0.0,
+        ],
     }
 
 
@@ -517,6 +532,10 @@ def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
         fixed = 1000.0 * settings["fixed_om_usd_per_kw_year"][resource]
         power_cap_cost.append(1000.0 * power_capex[resource] * capital_recovery + fixed)
         power_fixed_om.append(fixed)
+    # Exploratory: market trading revenue is credited per kW of Li-ion power,
+    # so the net C^P can go negative. The minimum duration keeps that credit
+    # tied to a real (>= 2 h) battery.
+    power_cap_cost[1] -= 1000.0 * settings["battery_revenue_usd_per_kw_year"]
     vpp_fee = 1000.0 * settings["vpp_yearly_fee_usd_per_kw_year"]
     power_cap_cost.append(vpp_fee)
     power_fixed_om.append(vpp_fee)
@@ -560,6 +579,7 @@ def _make_model_data(settings: Dict[str, Any]) -> Dict[str, Any]:
         "e_cap_cost": energy_cap_cost,
         "eta": eta,
         "fixed_duration": list(settings["fixed_duration_h"]),
+        "min_duration": list(settings["min_duration_h"]),
         "marginal_cost": marginal_cost,
         "emissions_rate": list(settings["emissions_tonnes_per_mwh"]),
         "resource_type": list(RESOURCE_TYPES),
@@ -591,6 +611,7 @@ def _validate_model_data(
         "e_cap_cost",
         "eta",
         "fixed_duration",
+        "min_duration",
         "marginal_cost",
         "emissions_rate",
         "resource_type",

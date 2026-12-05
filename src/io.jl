@@ -45,7 +45,7 @@ function load_case(path::AbstractString)
     for field in (:sigma_max, :shift_cost, :events_per_year, :carbon_price, :unserved_penalty)
         push!(pairs, field => Float64(raw[field]))
     end
-    for field in (:fixed_duration, :p_fixed_om_cost)
+    for field in (:fixed_duration, :min_duration, :p_fixed_om_cost)
         haskey(raw, field) && push!(pairs, field => _floats(raw[field]))
     end
     haskey(raw, :resource_name) &&

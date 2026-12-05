@@ -52,3 +52,11 @@ end
     @test isempty(check_solution(data, res))
     @test isapprox(res.energy_capacity_mwh[1], 3.0 * res.power_capacity_mw[1]; atol = 1e-6)
 end
+
+@testset "negative power cost with minimum duration" begin
+    data = merge(smoke_data(), (p_cap_cost = [-40.0, 80.0], min_duration = [2.0, 0.0], e_max = [100.0, 0.0]))
+    res = solve_model(data)
+    @test isempty(check_solution(data, res))
+    @test isapprox(res.power_capacity_mw[1], data.p_max[1]; atol = 1e-6)
+    @test res.energy_capacity_mwh[1] >= 2.0 * res.power_capacity_mw[1] - 1e-6
+end

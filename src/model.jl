@@ -39,7 +39,7 @@ function validate_data(data)
         length(getproperty(data, field)) == ng ||
             throw(ArgumentError("$field must have one value per generator"))
     end
-    for field in (:fixed_duration, :p_fixed_om_cost)
+    for field in (:fixed_duration, :min_duration, :p_fixed_om_cost)
         hasproperty(data, field) || continue
         values = getproperty(data, field)
         length(values) == ng ||
@@ -58,10 +58,14 @@ function validate_data(data)
     all(t -> t isa Integer && 1 <= t <= nt, data.duration) ||
         throw(ArgumentError("each scenario duration must be an integer in 1:padded_horizon"))
 
-    for field in (:p_max, :p_cap_cost, :marginal_cost, :emissions_rate, :scenario_weight)
+    for field in (:p_max, :marginal_cost, :emissions_rate, :scenario_weight)
         all(x -> isfinite(x) && x >= 0, getproperty(data, field)) ||
             throw(ArgumentError("$field values must be finite and nonnegative"))
     end
+    # p_cap_cost may be negative when a market-revenue credit exceeds cost;
+    # P is still bounded by p_max, so the LP stays bounded.
+    all(isfinite, data.p_cap_cost) ||
+        throw(ArgumentError("p_cap_cost values must be finite"))
     all(g -> isfinite(data.e_max[g]) && data.e_max[g] >= 0, energy_indices) ||
         throw(ArgumentError("e_max values for energy-limited generators must be finite and nonnegative"))
     all(g -> isfinite(data.e_cap_cost[g]) && data.e_cap_cost[g] >= 0, energy_indices) ||
@@ -97,6 +101,7 @@ function build_model(data; optimizer = Gurobi.Optimizer, silent = true)
     nt = size(data.demand, 2)
     energy_indices = data.energy_indices
     fixed_duration = _optional_vector(data, :fixed_duration, ng)
+    min_duration = _optional_vector(data, :min_duration, ng)
 
     model = Model(optimizer)
     silent && set_silent(model)
@@ -114,6 +119,10 @@ function build_model(data; optimizer = Gurobi.Optimizer, silent = true)
     for g in energy_indices
         if fixed_duration[g] > 0
             @constraint(model, E[g] == fixed_duration[g] * P[g])
+        end
+        # Minimum duration (Li-ion, 2 h): at least this many MWh per MW.
+        if min_duration[g] > 0
+            @constraint(model, E[g] >= min_duration[g] * P[g])
         end
     end
 
