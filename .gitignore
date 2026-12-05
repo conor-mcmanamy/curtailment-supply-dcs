@@ -39,3 +39,7 @@ JuliaLocalPreferences.toml
 
 # Conda environment and metadata created in the project directory by the CondaPkg package
 .CondaPkg/
+
+# macOS and Office lock files
+.DS_Store
+~$*
