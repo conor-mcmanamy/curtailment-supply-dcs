@@ -222,9 +222,9 @@ kf = shapes[107]
 KF_H = 6.4
 place(kf, RX, TOP, RW, KF_H)
 set_text(kf, [head("Key Findings")] + bullets([
-    [("$9.47M/yr ", True), ("for 90 MW of diesel, about ", False), ("$95/kW-yr", True), (" to accept curtailment", False)],
+    [("$9.47M/yr ", True), ("for 90 MW of diesel, about ", False), ("$95/\u2060kW-yr", True), (" to accept curtailment", False)],
     [("Without diesel, ", True), ("90 MW of iron-air costs $19.6M/yr, twice the base case: about $2,700 per tonne of CO₂ avoided", False)],
-    [("Load flexibility is cheapest: ", True), ("shifting up to 50% of load cuts cost from $10.6M to $5.0M/yr", False)],
+    [("Load flexibility is cheapest: ", True), ("shifting up to 50% of load cuts cost from $10.6M to $5.0M/\u2060yr", False)],
     "Event frequency, Li-ion cost (even 0.4×), the unserved-load penalty and VPP terms never change the mix",
 ], size=24, after=8))
 
