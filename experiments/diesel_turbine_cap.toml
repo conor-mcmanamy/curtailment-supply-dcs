@@ -1,0 +1,7 @@
+name = "diesel_turbine_cap"
+description = """Diesel turbine shortage: cap on diesel MW. Caps above the unconstrained \
+base-case diesel build do not bind; adjust values after checking the base build."""
+
+[[sweep]]
+param = "p_max_diesel"
+values = [0, 2.5, 5, 7.5, 10, 12.5, 15, 20]
