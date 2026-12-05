@@ -61,7 +61,7 @@ PARAM_LABELS = {
     "carbon_price": "Carbon price ($/t CO2)",
     "battery_cost_scale": "Li-ion build cost (x base)",
     "diesel_running_cost_scale": "Diesel running cost (x base)",
-    "p_max_diesel": "Diesel turbine cap (MW)",
+    "p_max_diesel": "Cap on diesel power (MW)",
     "unserved_penalty": "Unserved energy cost ($/MWh)",
     "events_per_year": "Curtailment events per year",
     "sigma_max": "Max load shift (share)",
