@@ -9,7 +9,7 @@ Curtailment,D,Data center load,All,100,,MW,Assumption,"Flat load, our assumption
 Curtailment,sigma_max,Max share of load that can be shifted,All,0.1,0 to 0.5,share,Have,"Acun et al ""Investigating Power Consumption Flexibility of AI Data centers for Demand Response participation""; Carbon Aware computing paper from Google."
 Curtailment,pi_S,Load shift cost,All,10,,$/MWh,Assumption,Our assumption: cost per MWh of load shifted out of the event (sigma x D)
 Build cost,,cost of capital,All,7.7,,share,Have,Lazard LCOE analysis 2026
-Build cost,C^P,Power build cost,Diesel (Tier 4),630,518 to 900,$/kW,Have,Datacentres.com 2026 + Tier 4 premium (PowerGen Enterprises); 15S09_Parameter_Data_v2.xlsx
+Build cost,C^P,Power build cost,Diesel (Tier 4),630,518 to 900,$/kW,Have,Datacentres.com 2026 + Tier 4 premium (PowerGen Enterprises)
 Build cost,C^P,Power build cost,Li-ion battery,382,,$/kW,Have,NREL battery cost projections 2025 (power part)
 Build cost,C^P,Power build cost,Iron-air (100 h),2000,1700 to 3300,$/kW,Have,"Form Energy quotes one package price per kW of a 100 h unit, so all cost sits here (energy cost = 0); high = Google analysis"
 Build cost,C^P,Power build cost,Solar PV,1360,"1,360 to 1,865",$/kW,Have,"Berkeley Lab Utility-Scale Solar 2024, Texas 2023 median"
@@ -24,7 +24,7 @@ Fixed cost,,Battery market revenue (credit),Li-ion battery,0,"0, 24, 29, 56, 93,
 Fixed cost,,Fixed O&M,Iron-air (100 h),19,,$/kW-yr,Have,Form Energy (per kW of a 100 h unit)
 Fixed cost,,Fixed O&M,Solar PV,11,11 to 24,$/kW-yr,Have,"Berkeley Lab 2024 (national, excl. taxes, land)"
 Fixed cost,,VPP yearly fee,VPP contract,60,43 to 119,$/kW-yr,Have,Thunder Said Energy (Voltus cases); DOE VPP Liftoff; PJM capacity price (high)
-Running cost,pi_MC,Fuel + variable O&M,Diesel (Tier 4),291,,$/MWh,Have,"EIA diesel price, 8,530 Btu/kWh heat rate; 15S09_Parameter_Data_v2.xlsx"
+Running cost,pi_MC,Fuel + variable O&M,Diesel (Tier 4),291,,$/MWh,Have,"EIA diesel price, 8,530 Btu/kWh heat rate"
 Running cost,,Diesel running cost multiplier (fuel shortage),Diesel (Tier 4),1,1 to 5,share of base,Assumption,Fuel shortage proxy: scales the whole diesel fuel + variable O&M cost
 Running cost,pi_MC,Running cost,Li-ion battery,0,,$/MWh,Have,Charged before the event
 Running cost,pi_MC,Running cost,Iron-air (100 h),0,,$/MWh,Have,Charged before the event

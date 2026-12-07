@@ -150,3 +150,8 @@ apply to the raw assumptions before costs are annualized.
 - Capital cost is annualized with a 20-year life (`ASSET_LIFETIME_YEARS`) and
   the CSV cost of capital.
 - Solar availability holds its 8 p.m. value (zero) for all later hours.
+- Two Li-ion options in the code are not in the report's formulation. A
+  market revenue credit (`battery_revenue`, $/kW-yr, credited against the
+  Li-ion power cost) is 0 in every run; only `experiments/battery_revenue.toml`
+  turns it on. A minimum duration (E >= 2 x P) is on by default but never
+  binds in the report's runs, because the model builds no Li-ion.
