@@ -2,7 +2,7 @@
 
 Usage: uv run poster/make_figures.py && uv run --with python-pptx --with pandas python poster/build_poster.py
 (needs solved runs/*_all_sensitivities and runs/*_report_extras batches)
-Content follows 15S09_final_project.pdf (the written report).
+Content follows the written report.
 """
 import copy
 from pathlib import Path

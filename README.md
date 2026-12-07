@@ -9,7 +9,9 @@ annual cost.
 Final project for MIT 15.S09 Energy Systems Optimization (Fall 2026), by
 Charles Loriot and Conor McManamy.
 
-- Report: [`15S09_final_project.pdf`](15S09_final_project.pdf)
+The written report is submitted separately; the table below maps its sections
+and tables to the code.
+
 - Model formulation (report Section 3 on its own): [`model_formulation.tex`](model_formulation.tex)
 - Poster: [`poster/curtailment_poster.pdf`](poster/curtailment_poster.pdf)
 
