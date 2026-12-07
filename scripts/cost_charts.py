@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pandas>=2", "matplotlib>=3.8", "numpy"]
 # ///
-"""Cost breakdown charts (not for the poster).
+"""Cost breakdown charts.
 
     uv run scripts/cost_charts.py
 
@@ -47,7 +47,7 @@ LOAD_KW = 100_000  # 100 MW data center
 
 INK, INK_2, GRID = "#191919", "#666666", "#e7e7e7"
 # Components, in stack order (bottom to top). Diesel items share the blue
-# family, iron-air keeps its aqua, carbon is orange as on the poster.
+# family, iron-air keeps its aqua, carbon is orange.
 COMPONENTS = [
     ("diesel_build", "Diesel build (capex, O&M, tank)", "#257de0"),
     ("diesel_fuel", "Diesel fuel and running", "#84b9f3"),

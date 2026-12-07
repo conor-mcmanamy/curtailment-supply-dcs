@@ -12,8 +12,7 @@ Charles Loriot and Conor McManamy.
 The written report is submitted separately; the table below maps its sections
 and tables to the code.
 
-- Model formulation (report Section 3 on its own): [`model_formulation.tex`](model_formulation.tex)
-- Poster: [`poster/curtailment_poster.pdf`](poster/curtailment_poster.pdf)
+Model formulation (report Section 3 on its own): [`model_formulation.tex`](model_formulation.tex)
 
 ## Where the report's numbers come from
 
@@ -40,7 +39,6 @@ and tables to the code.
 | `model.ipynb` | Interactive front end for single solves |
 | `test/runtests.jl` | Tests on small synthetic cases |
 | `selected_results/` | Figures and tables kept from solved batches (see its README) |
-| `poster/` | Poster, its figure scripts and the template |
 | `runs/` | Solved batches (generated, not committed) |
 
 ## Setup
@@ -81,8 +79,8 @@ re-solve. `diagnostics.py --cases none` draws only the batch figures (faster);
 | Spec | Sweep | Used in |
 |---|---|---|
 | `report_runs` | Carbon price 0 and 5,000 $/t | Report Table 4 |
-| `all_sensitivities` | Events per year, Li-ion cost, diesel running cost, diesel MW cap, unserved penalty, carbon price (one at a time) | Report Tables 5 and 6, poster |
-| `report_extras` | Load-shift cost and limit, VPP call price, fee, availability and size | Report Tables 5 and 6, poster |
+| `all_sensitivities` | Events per year, Li-ion cost, diesel running cost, diesel MW cap, unserved penalty, carbon price (one at a time) | Report Tables 5 and 6 |
+| `report_extras` | Load-shift cost and limit, VPP call price, fee, availability and size | Report Tables 5 and 6 |
 | `carbon_sweep` | Carbon price 0 to 5,000 $/t in 51 steps (190 $/t is the EPA social cost), with a search for the price that removes all diesel | Cost breakdown charts |
 | `battery_cost` | Li-ion build cost x 1.0, 0.85, 0.7, 0.55, 0.4 | Subset of `all_sensitivities` |
 | `fuel_shortage` | Diesel running cost x 1 to 5 | Subset of `all_sensitivities` |
