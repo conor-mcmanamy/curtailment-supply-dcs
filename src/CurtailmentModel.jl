@@ -2,7 +2,7 @@
     CurtailmentModel
 
 Two-stage stochastic capacity-expansion LP for data-center backup supply under
-grid curtailment (see `model_formulation.tex`). Load with
+grid curtailment (formulation in Section 3 of the report). Load with
 
     include("src/CurtailmentModel.jl"); using .CurtailmentModel
 

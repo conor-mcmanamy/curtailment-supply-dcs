@@ -12,13 +12,14 @@ Charles Loriot and Conor McManamy.
 The written report is submitted separately; the table below maps its sections
 and tables to the code.
 
-Model formulation (report Section 3 on its own): [`model_formulation.tex`](model_formulation.tex)
+The model formulation (sets, parameters, objective, constraints) is in Section 3
+of the report.
 
 ## Where the report's numbers come from
 
 | Report | Source in this repo |
 |---|---|
-| Section 3, model | `src/model.jl` (formulation), `model_formulation.tex` (equations) |
+| Section 3, model | `src/model.jl` |
 | Tables 1 and 2, parameters | `input_assumptions.csv` (values, ranges, sources), annualized by `prepare_inputs.py` |
 | Section 4, scenario set (84 events) | `prepare_inputs.py`; figure in `selected_results/all_sensitivities/figures/scenario_set_solar.png` |
 | Table 4, Runs 1 and 2 | `experiments/report_runs.toml` -> `scripts/report_tables.py` -> `selected_results/report_tables/run_tables.tex` |
