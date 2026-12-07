@@ -1,12 +1,19 @@
-\documentclass{article}
-\usepackage{graphicx} % Required for inserting images
-\usepackage{optidef} % Helps for optimization formulation
-\usepackage{amssymb} % ADDED: for \mathcal
-\usepackage{booktabs} % ADDED: for the scenario table
+% Standalone copy of Section 3 (Optimization Model) of the report,
+% 15S09_final_project.pdf. The code in src/model.jl implements this formulation.
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{optidef}
+\usepackage{booktabs}
+\usepackage{parskip}
+\usepackage{float}
+\usepackage[skip=4pt, justification=raggedright, singlelinecheck=false]{caption}
+\usepackage[colorlinks=true, linkcolor=black, urlcolor=blue, citecolor=black]{hyperref}
 
-\title{Cost-Optimal Data Center Self-Supply Under Curtailment}
+\title{Cost-Optimal Data Center Self-Supply Under Curtailment:\\ Model Formulation}
 \author{Charles Loriot, Conor McManamy}
-\date{November 10, 2026}
+\date{MIT 15.S09 Energy Systems Optimization, Fall 2026}
 
 \begin{document}
 
@@ -20,22 +27,22 @@ This model captures a stochastic two-stage capacity expansion exercise to illust
 
 \begin{itemize}
     \item Generator build candidates: ${g \in G }$, with subsets such as $G^{BESS}$, $G^{DIES}$, $G^{VPP}$, and $G^{PV}$.
-    \item Built generators: $G_{built} \subset G$.
     \item Fixed-duration storage, whose energy is tied to power by a duration $H_g$: $G^{H} \subset G^{BESS}$ (iron-air, $H_g = 100$ h).
     \item Plausible curtailment scenarios that could occur during a planning horizon $H$, each with varying duration: ${\omega \in {\Omega}}$
     \begin{itemize}
-        \item $\Omega = H^{0} \times \mathcal{L} \times \mathcal{K}$: each scenario combines a start hour, a duration and a depth, giving $3 \times 7 \times 4 = 84$ scenarios (see Section~3.1) % ADDED
-        \item Start hours: $h^{0}_\omega \in H^{0} = \{4, 5, 6 \text{ p.m.}\}$ % ADDED
-        \item Durations: $L_\omega \in \mathcal{L} = \{3, 4, 5, 6, 7, 8, 9\}$ hours % ADDED
-        \item Depths: $\kappa_\omega \in \mathcal{K} = \{0.25, 0.50, 0.75, 1.0\}$ % ADDED
+        \item $\Omega = H^{0} \times \mathcal{L} \times \mathcal{K}$: each scenario combines a start hour, a duration and a depth, giving $3 \times 7 \times 4 = 84$ scenarios (see Section~\ref{sec:curtailment-scenarios})
+        \item Start hours: $h^{0}_\omega \in H^{0} = \{4, 5, 6 \text{ p.m.}\}$
+        \item Durations: $L_\omega \in \mathcal{L} = \{3, 4, 5, 6, 7, 8, 9\}$ hours
+        \item Depths: $\kappa_\omega \in \mathcal{K} = \{0.25, 0.50, 0.75, 1.0\}$
     \end{itemize}
-    \item Time steps within any curtailment scenario $\omega$: $t \in \{1,2, ..., {T}\}$, with $T = L_\omega$ the duration of scenario $\omega$ % ADDED: link T to duration
+    \item Time steps within any curtailment scenario $\omega$: $t \in \{1,2, ..., {T}\}$, with $T = L_\omega$ the duration of scenario $\omega$
 \end{itemize}
 
 
 \section{Parameters}
 
-\subsection{Curtailment scenarios} % ADDED (whole subsection)
+\subsection{Curtailment scenarios}
+\label{sec:curtailment-scenarios}
 
 Scenarios aim to be realistic for an ERCOT site. Each scenario $\omega$ is one
 curtailment event, defined by its start hour, its duration and its depth.
@@ -56,66 +63,146 @@ Depth $\kappa_\omega$ & 0.25, 0.50, 0.75, 1.0 \\
 \begin{itemize}
     \item \textbf{Weights.} All 84 combinations of start hour, duration and depth are equally likely: $w_\omega = 1/|\Omega| = 1/84$.
     \item \textbf{Events per year.} $N = 19$ curtailment events per year (Aurora 2026, North Hub), with $N \in \{6, 38\}$ as sensitivities.
-    \item \textbf{Load shifting.} The data center can shift up to $\sigma^{max} = 0.1$ of its load out of an event, at a cost of $\pi^{S} = \$10$/MWh shifted (our assumption). The shifted energy in hour $t$ is $\sigma_{\omega,t} D_{\omega,t}$.
-    \item \textbf{Depth.} Each scenario has one depth, constant over the event: $\kappa_{\omega,t} = \kappa_\omega$ for all $t$. 
+    \item \textbf{Depth.} Each scenario has one depth, constant over the event: $\kappa_{\omega,t} = \kappa_\omega$ for all $t$.
 \end{itemize}
 
-\noindent Availability $\alpha_g$ of each resource during a scenario:
+\subsection{Costs, efficiencies and limits}
+\label{sec:parameter-tables}
+
+Table~\ref{tab:params-general} lists the parameters shared by all resources and Table~\ref{tab:params-resource} the parameters of each resource. Build costs are annualized with the capital recovery factor $\mathrm{CRF} = r(1+r)^{n} / \left((1+r)^{n} - 1\right)$, where $r$ is the cost of capital and $n$ the asset lifetime. The power cost includes fixed O\&M: $C^{P}_{g} = 1{,}000 \times (\text{power capex}_g \times \mathrm{CRF} + \text{fixed O\&M}_g)$ and $C^{E}_{g} = 1{,}000 \times \text{energy capex}_g \times \mathrm{CRF}$, where the factor 1,000 converts \$/kW to \$/MW. The VPP has no build cost; its yearly fee is its $C^{P}_{g}$.
+
+\begin{table}[H]
+\raggedright
+\small
+\begin{tabular}{l p{3.7cm} l p{2.4cm} p{4.3cm}}
+\toprule
+Symbol & Meaning & Unit & Base value (range) & Source \\
+\midrule
+$N$ & Curtailment events per year & events/yr & 19 (6 to 38) & Aurora 2026, p.~45, North Hub \\
+$w_\omega$ & Scenario weight & share & $1/84$ & Our assumption (equal weights) \\
+$D_{\omega,t}$ & Data center load & MW & 100 (flat) & Our assumption \\
+$\sigma^{max}$ & Maximum share of load that can be shifted & share & 0.10 (0 to 0.5) & Acun et al.\ (AI data center demand response); Google carbon-aware computing \\
+$\pi^{S}$ & Cost of shifting load (work paused and done after the event) & \$/MWh & 10 (30 and 600 as sensitivities) & Khanal et al.\ 2026, Table 4, temporal shifting; sensitivities from Ji, Crozier and Liska 2026 \\
+$\pi^{c}$ & Carbon price & \$/t CO$_2$ & 0 (0 to 5,000) & Texas has none today; 190 = EPA social cost of carbon \\
+$\pi^{UE}$ & Penalty for unserved load (value of lost load) & \$/MWh & 35,000 (35,000 to 540,000) & Brattle 2024, ERCOT system-wide; FTI 2024 (high) \\
+$r$ & Cost of capital & \% & 7.7 & Lazard 2026 \\
+$n$ & Asset lifetime & years & 20 & Our assumption \\
+CRF & Capital recovery factor & share & 0.0996 & Computed from $r$ and $n$ \\
+$\alpha^{VPP}_{0}$ & VPP delivery in the first hour of an event & share of contract & 0.86 (0.78 to 1.0) & PJM demand response performance reports 2022, 2024/25 \\
+$\delta$ & VPP hourly decline & share of first-hour delivery & 0.20 & Our assumption \\
+\bottomrule
+\end{tabular}
+\caption{General parameters. Start hours $h^{0}_\omega$, durations $L_\omega$ and depths $\kappa_\omega$ are given in Section~\ref{sec:curtailment-scenarios}.}
+\label{tab:params-general}
+\end{table}
+
+\begin{table}[H]
+\raggedright
+\small
+\begin{tabular}{l l r r r r r}
+\toprule
+Parameter & Unit & Diesel & Li-ion & Iron-air & Solar PV & VPP \\
+\midrule
+Power capex & \$/kW & 630 & 382 & 2,000 & 1,360 & 0 \\
+Fixed O\&M (VPP: yearly fee) & \$/kW-yr & 22.5 & 53.4 & 19 & 11 & 60 \\
+$C^{P}_{g}$, annualized power cost & k\$/MW-yr & 85.2 & 91.4 & 218.2 & 146.4 & 60.0 \\
+Energy capex & \$/kWh & 0.5 & 247 & 0$^{a}$ & -- & -- \\
+$C^{E}_{g}$, annualized energy cost & k\$/MWh-yr & 0.05 & 24.6 & 0$^{a}$ & -- & -- \\
+$\pi^{MC}_{g}$, running cost (VPP: call price) & \$/MWh & 291 & 0 & 0 & 0 & 1,000 \\
+$e_g$, CO$_2$ emissions & t/MWh & 0.631 & 0 & 0 & 0 & 0 \\
+$\eta_g$, discharge efficiency & share & 1.00$^{b}$ & 0.92 & 0.61 & -- & -- \\
+$\alpha_{g,\omega,t}$, availability & share of $P_g$ & 1 & 1 & 1 & profile$^{c}$ & profile$^{c}$ \\
+$P^{max}_{g}$, maximum power & MW & 100 & 100 & 100 & 20 & 20 \\
+$E^{max}_{g}$, maximum energy & MWh & 900 & 900 & 10,000 & -- & -- \\
+$H_{g}$, fixed duration ($E_g = H_g P_g$) & h & -- & -- & 100 & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{Parameters by resource. ``--'' means not applicable: solar and the VPP have no energy limit. $^{a}$Form Energy quotes one package price per kW of a 100 h unit, so all iron-air cost sits in the power cost. $^{b}$The diesel tank is counted in MWh of output. $^{c}$See Section~\ref{sec:availability}.}
+\label{tab:params-resource}
+\end{table}
+
+\subsection{Availability}
+\label{sec:availability}
+
+\noindent Availability $\alpha_{g,\omega,t}$ of each resource during a scenario:
 \begin{itemize}
     \item Diesel ($G^{DIES}$): runs as long as there is fuel ($E_g$).
     \item Storage, including long-duration ($G^{BESS}$): runs as long as there is charge ($E_g$).
-    \item Solar ($G^{PV}$): runs on a representative site-agnostic solar output profile.
-    \item VPP ($G^{VPP}$): participation rate set by the time of day, then degrading linearly with the duration of the event, $\alpha^{VPP}_t = \alpha^{VPP}_{hr} - \delta(t)$.
+    \item Solar ($G^{PV}$): follows the average June to September output in Dallas (NREL PVWatts v8), per kW installed: 0.44 at 4 p.m., 0.31 at 5 p.m., 0.15 at 6 p.m., 0.03 at 7 p.m. and 0 from 8 p.m. Hour $t$ of scenario $\omega$ falls at clock hour $h^{0}_\omega + t - 1$.
+    \item VPP ($G^{VPP}$): delivers $\alpha^{VPP}_{0}$ of its contract in the first hour, then declines linearly by $\delta$ of that level each hour: $\alpha^{VPP}_{t} = \alpha^{VPP}_{0} \max\left(0,\, 1 - \delta (t-1)\right)$.
     \item Availability does not change across scenarios beyond these hourly profiles.
 \end{itemize}
 
+\section{Decision Variables}
+
+\begin{table}[H]
+\raggedright
+\small
+\begin{tabular}{l p{7.2cm} l l}
+\toprule
+Symbol & Meaning & Unit & Stage \\
+\midrule
+$P_g$ & Power built or contracted for resource $g$ & MW & 1 (build) \\
+$E_g$ & Energy built for resource $g \in G^{E}$ (fuel tank or storage size) & MWh & 1 (build) \\
+$\theta_{g,\omega,t}$ & Output of resource $g$ in hour $t$ of scenario $\omega$ & MW & 2 (operation) \\
+$b^{E}_{g,\omega,t}$ & Fuel or charge left at the start of hour $t$ ($t = T+1$: at the end of the event) & MWh & 2 (operation) \\
+$\sigma_{\omega,t}$ & Share of load shifted out of hour $t$ & share & 2 (operation) \\
+$u_{\omega,t}$ & Unserved load in hour $t$ & MW & 2 (operation) \\
+\bottomrule
+\end{tabular}
+\caption{Decision variables. Stage 1 is decided before the event is known, stage 2 within each scenario. With hourly steps, 1 MW over one hour is 1 MWh, so $\theta$ and $u$ are priced in \$/MWh.}
+\label{tab:variables}
+\end{table}
+
 \section{Objective Function}
-% ADDED (whole section)
 
 \begin{equation}
 \begin{split}
 \min_{P, E, \theta, b^{E}, \sigma, u} \quad
 & \sum_{g \in G} \left( C^{P}_{g} P_g + C^{E}_{g} E_g \right) \\
-& + N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t} + \pi^{S} \sigma_{\omega,t} D_{\omega,t} + \pi^{UE} u_{\omega,t} \Big]
+& + N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t} \\
+& \qquad + \pi^{UE} u_{\omega,t} + \pi^{S} \sigma_{\omega,t} D_{\omega,t} \Big]
 \end{split}
+\label{eq:objective}
 \end{equation}
 
-\section{Constraints}
-% ADDED (whole section, from the constraints in the Model block). G^E = G^DIES and G^BESS (candidates with an energy limit).
+The first line is the yearly cost of the build. The other lines are the expected operating cost of the events: running cost and carbon cost of each resource's output, the penalty for unserved load, and the cost of the load the data center shifts out of the event, $\sigma_{\omega,t} D_{\omega,t}$ MWh priced at $\pi^{S}$.
 
-\noindent Here $G^{E} = G^{DIES} \cup G^{BESS}$ are the candidates with an energy limit (fuel or charge), and $t$ runs over the hours of each scenario.
+\section{Constraints}
+
+\noindent Here $G^{E} = G^{DIES} \cup G^{BESS}$ are the candidates with an energy limit (fuel or charge), and $t$ runs over the hours of each scenario. The fuel or charge level $b^{E}$ is tracked at the start of each hour, plus one level at the end of the event ($t = T+1$), so output in the last hour is also limited by the energy left.
 
 \begin{align}
-& (\kappa_{\omega,t} - \sigma_{\omega,t}) D_{\omega,t} = \sum_{g \in G} \theta_{g,\omega,t} + u_{\omega,t} && \forall \omega, t \\
-& 0 \le P_g \le P^{max}_g && \forall g \in G \\
-& 0 \le E_g \le E^{max}_g && \forall g \in G^{E} \\
-& E_g = H_g P_g && \forall g \in G^{H} \\
-& 0 \le \theta_{g,\omega,t} \le \alpha_{g,\omega,t} P_g && \forall g \in G, \omega, t \\
-& b^{E}_{g,\omega,1} = E_g && \forall g \in G^{E}, \omega \\
-& b^{E}_{g,\omega,t+1} = b^{E}_{g,\omega,t} - \theta_{g,\omega,t} / \eta_g && \forall g \in G^{E}, \omega, t \\
-& 0 \le b^{E}_{g,\omega,t} \le E_g && \forall g \in G^{E}, \omega, t \\
-& 0 \le \sigma_{\omega,t} \le \sigma^{max} && \forall \omega, t \\
-& u_{\omega,t} \ge 0 && \forall \omega, t
+& (\kappa_{\omega,t} - \sigma_{\omega,t}) D_{\omega,t} = \sum_{g \in G} \theta_{g,\omega,t} + u_{\omega,t} && \forall \omega, t \label{eq:balance} \\
+& 0 \le P_g \le P^{max}_g && \forall g \in G \label{eq:power-limit} \\
+& 0 \le E_g \le E^{max}_g && \forall g \in G^{E} \label{eq:energy-limit} \\
+& E_g = H_g P_g && \forall g \in G^{H} \label{eq:fixed-duration} \\
+& 0 \le \theta_{g,\omega,t} \le \alpha_{g,\omega,t} P_g && \forall g \in G, \omega, t \label{eq:availability} \\
+& b^{E}_{g,\omega,1} = E_g && \forall g \in G^{E}, \omega \label{eq:start-level} \\
+& b^{E}_{g,\omega,t+1} = b^{E}_{g,\omega,t} - \theta_{g,\omega,t} / \eta_g && \forall g \in G^{E}, \omega, t \in \{1, \dots, T\} \label{eq:tracking} \\
+& 0 \le b^{E}_{g,\omega,t} \le E_g && \forall g \in G^{E}, \omega, t \in \{1, \dots, T+1\} \label{eq:energy-bounds} \\
+& 0 \le \sigma_{\omega,t} \le \sigma^{max} && \forall \omega, t \label{eq:shift-limit} \\
+& u_{\omega,t} \ge 0 && \forall \omega, t \label{eq:unserved}
 \end{align}
 
-\begin{enumerate}
-    \item Power balance: in every hour of an event, backup output plus unserved load covers the curtailed load that is not shifted.
-    \item Power build limit: the MW built or contracted stays within what can be sited or procured.
-    \item Energy build limit: the fuel tank or storage size (MWh) stays within what can be built.
-    \item Fixed duration: for storage sold as a fixed-duration unit ($G^{H}$, iron-air with $H_g = 100$ h), energy is tied to power.
-    \item Availability: output cannot exceed the available share of capacity (solar decline, VPP participation, outages).
-    \item Starting level: fuel and storage start every event full.
-    \item Energy tracking: fuel or charge drops each hour by the output divided by its efficiency.
-    \item Energy bounds: fuel or charge stays between empty and the size built.
-    \item Load shift limit: the data center can shift at most a set share of its load; each shifted MWh costs $\pi^{S}$ in the objective.
-    \item Unserved load cannot be negative.
-\end{enumerate}
+\begin{itemize}
+    \item[\eqref{eq:balance}] Power balance: in every hour of an event, backup output plus unserved load covers the curtailed load that is not shifted.
+    \item[\eqref{eq:power-limit}] Power build limit: the MW built or contracted stays within what can be sited or procured.
+    \item[\eqref{eq:energy-limit}] Energy build limit: the fuel tank or storage size (MWh) stays within what can be built.
+    \item[\eqref{eq:fixed-duration}] Fixed duration: iron-air is sold as a 100-hour unit, so its energy (MWh) is tied to its power (MW).
+    \item[\eqref{eq:availability}] Availability: output cannot exceed the available share of capacity (solar decline, VPP participation, outages).
+    \item[\eqref{eq:start-level}] Starting level: fuel and storage start every event full.
+    \item[\eqref{eq:tracking}] Energy tracking: fuel or charge drops each hour by the output divided by its efficiency.
+    \item[\eqref{eq:energy-bounds}] Energy bounds: fuel or charge stays between empty and the size built.
+    \item[\eqref{eq:shift-limit}] Load shift limit: the data center can shift at most a set share of its load.
+    \item[\eqref{eq:unserved}] Unserved load cannot be negative.
+\end{itemize}
 
 \section{Problem class, solver, and other details}
 
-\textbf{Problem class.} Two-stage stochastic linear program (LP). The first stage determines investments in capacity and energy resources and incurs annualized investment and fixed O\&M costs. The first stage determines the build of each backup option ($P_g$, $E_g$). The second stage averages cost for operation ($\theta$, $b^{E}$, $\sigma$, $u$) throughout each curtailment event scenario. All scenarios are solved together in one model, and since every cost and constraint is linear, the problem is an LP and solves exactly. 
+\textbf{Problem class.} Two-stage stochastic linear program (LP). The first stage determines investments in capacity and energy resources and incurs annualized investment and fixed O\&M costs. The second stage averages cost for operation ($\theta$, $b^{E}$, $\sigma$, $u$) throughout each curtailment event scenario. All scenarios are solved together in one model, and since every cost and constraint is linear, the problem is an LP and solves exactly.
 
-\textbf{Solver.} Gurobi, a commercial mathematical optimization tool. 
+\textbf{Solver.} Gurobi, a commercial mathematical optimization tool.
 
 \section{Exclusions}
 
@@ -125,7 +212,7 @@ The model makes the following assumptions:
     \item fuel and stored state of charge are always at peak at the beginning of each curtailment scenario.
     \item events are small enough such that load shifting can defer workload outside of the curtailment event without violating quality-of-service.
     \item resources have negligible start-up costs on the hourly timescale.
-    \item events are sufficiently rare so as to allow a full recovery between them. In other words, events are standalone, not back-to-back. 
+    \item events are sufficiently rare so as to allow a full recovery between them. In other words, events are standalone, not back-to-back.
     \item capacity expansion decisions are continuous. Discreteness would force a MILP formulation.
     \item no grid conditions are considered, beyond those proxied for by each curtailment event.
 \end{enumerate}
@@ -138,15 +225,16 @@ The model makes the following assumptions:
 {P, E, \theta, b^{E}, \sigma, u}
 {\sum_{g \in G} \left( C^{P}_{g} P_g + C^{E}_{g} E_g \right)}
 {}{}
-\breakObjective{+ N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t} + \pi^{S} \sigma_{\omega,t} D_{\omega,t} + \pi^{UE} u_{\omega,t} \Big]}
+\breakObjective{+ N \sum_{\omega \in \Omega} w_\omega \sum_{t=1}^{T} \Big[ \sum_{g \in G} \left( \pi^{MC}_g + \pi^{c} e_g \right) \theta_{g,\omega,t}}
+\breakObjective{\qquad + \pi^{UE} u_{\omega,t} + \pi^{S} \sigma_{\omega,t} D_{\omega,t} \Big]}
 \addConstraint{(\kappa_{\omega,t} - \sigma_{\omega,t}) D_{\omega,t}}{= \sum_{g \in G} \theta_{g,\omega,t} + u_{\omega,t}}{\quad \forall \omega, t}
 \addConstraint{0 \le P_g}{\le P^{max}_g}{\quad \forall g \in G}
 \addConstraint{0 \le E_g}{\le E^{max}_g}{\quad \forall g \in G^{E}}
 \addConstraint{E_g}{= H_g P_g}{\quad \forall g \in G^{H}}
 \addConstraint{0 \le \theta_{g,\omega,t}}{\le \alpha_{g,\omega,t} P_g}{\quad \forall g \in G, \omega, t}
 \addConstraint{b^{E}_{g,\omega,1}}{= E_g}{\quad \forall g \in G^{E}, \omega}
-\addConstraint{b^{E}_{g,\omega,t+1}}{= b^{E}_{g,\omega,t} - \theta_{g,\omega,t} / \eta_g}{\quad \forall g \in G^{E}, \omega, t}
-\addConstraint{0 \le b^{E}_{g,\omega,t}}{\le E_g}{\quad \forall g \in G^{E}, \omega, t}
+\addConstraint{b^{E}_{g,\omega,t+1}}{= b^{E}_{g,\omega,t} - \theta_{g,\omega,t} / \eta_g}{\quad \forall g \in G^{E}, \omega, t \in \{1, \dots, T\}}
+\addConstraint{0 \le b^{E}_{g,\omega,t}}{\le E_g}{\quad \forall g \in G^{E}, \omega, t \in \{1, \dots, T+1\}}
 \addConstraint{0 \le \sigma_{\omega,t}}{\le \sigma^{max}}{\quad \forall \omega, t}
 \addConstraint{u_{\omega,t}}{\ge 0}{\quad \forall \omega, t}
 \end{mini*}

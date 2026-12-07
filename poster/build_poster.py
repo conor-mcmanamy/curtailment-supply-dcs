@@ -1,6 +1,7 @@
 """Build the conference poster from the AACL template.
 
 Usage: uv run poster/make_figures.py && uv run --with python-pptx --with pandas python poster/build_poster.py
+(needs solved runs/*_all_sensitivities and runs/*_report_extras batches)
 Content follows 15S09_final_project.pdf (the written report).
 """
 import copy
@@ -12,7 +13,7 @@ from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 
 ROOT = Path(__file__).resolve().parent.parent
-TEMPLATE = ROOT / "MIT AACL_poster_template 1.pptx"
+TEMPLATE = ROOT / "poster" / "aacl_poster_template.pptx"
 OUT = ROOT / "poster" / "curtailment_poster.pptx"
 FIG = ROOT / "selected_results" / "all_sensitivities" / "figures"
 

@@ -25,7 +25,15 @@ from matplotlib.ticker import PercentFormatter  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "figures" / "model.png"
-BATCH = HERE.parent / "runs" / "20261203_225131_all_sensitivities"
+def latest_batch(name):
+    """Most recent solved batch runs/<timestamp>_<name>."""
+    found = sorted((HERE.parent / "runs").glob(f"*_{name}"))
+    if not found:
+        raise SystemExit(f"No runs/*_{name} batch: run prepare_inputs.py --spec experiments/{name}.toml first.")
+    return found[-1]
+
+
+BATCH = latest_batch("all_sensitivities")
 W, H = 14.2, 6.55
 EQ = 25          # equation size (pt)
 LAB = 20         # label size (pt)
@@ -90,7 +98,7 @@ print("wrote", OUT, "last row y =", round(y - 0.82, 2), "of", H)
 
 
 # ---------------------------------------------------------------- shared data
-EXTRA = HERE.parent / "runs" / "20261205_001506_poster_extra"   # sigma_max, VPP sweeps
+EXTRA = latest_batch("report_extras")   # sigma_max, VPP sweeps
 summary = pd.read_csv(BATCH / "summary.csv")
 extra = pd.read_csv(EXTRA / "summary.csv")
 TEAL = "#00a886"      # iron-air / clean (categorical slot 3)

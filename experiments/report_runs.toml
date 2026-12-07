@@ -1,0 +1,7 @@
+name = "report_runs"
+description = "Runs 1 and 2 of the report: base inputs with carbon price 0 (Run 1) and 5,000 $/t (Run 2)."
+include_base = false
+
+[[sweep]]
+param = "carbon_price"
+values = [0, 5000]

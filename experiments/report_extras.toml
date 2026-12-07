@@ -1,0 +1,27 @@
+name = "report_extras"
+description = "Sensitivities the report promises that all_sensitivities lacks: load-shift cost and limit, VPP terms."
+include_base = true
+
+[[sweep]]
+param = "shift_cost"
+values = [10, 30, 600]
+
+[[sweep]]
+param = "sigma_max"
+values = [0, 0.1, 0.25, 0.5]
+
+[[sweep]]
+param = "vpp_call_price"
+values = [0, 500, 1000, 1849]
+
+[[sweep]]
+param = "vpp_availability"
+values = [0.78, 0.86, 1.0]
+
+[[sweep]]
+param = "vpp_yearly_fee"
+values = [43, 60, 119]
+
+[[sweep]]
+param = "p_max_vpp"
+values = [0, 20, 50]
